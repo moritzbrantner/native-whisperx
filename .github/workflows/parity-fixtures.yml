@@ -140,11 +140,11 @@ jobs:
 
       - name: Verify offline gates
         working-directory: native-whisperx
-        run: cargo test --workspace
+        run: cargo test --workspace --no-default-features --features standard
 
       - name: Verify whisperx-compat CLI gate
         working-directory: native-whisperx
-        run: cargo test -p native-whisperx-cli --features whisperx-compat --test cli_smoke
+        run: cargo test -p native-whisperx-cli --no-default-features --features standard,whisperx-compat --test cli_smoke
 
       - name: Preflight parity resources
         working-directory: native-whisperx
@@ -239,7 +239,7 @@ jobs:
           # The report is read only after cargo closes its redirect.
           # shellcheck disable=SC2094
           cargo run -p native-whisperx-cli \
-            --features whisperx-compat,media-decode,silero-vad,pyannote-vad,pyannote-diarization,cuda \
+            --no-default-features --features standard,whisperx-compat,media-decode,silero-vad,pyannote-vad,pyannote-diarization,cuda \
             -- parity-bench tests/parity/rust-native-bench-fixtures.json \
             --root "${{ steps.parity.outputs.smoke_root }}" \
             --whisperx-command "${{ steps.parity.outputs.whisperx_command }}" \
@@ -294,7 +294,7 @@ jobs:
                       raise SystemExit(f"{case_name} iteration failed nativeSpeedupRatio >= 1.001")
           print(f"benchmark report passed={report.get('passed')} path={report_path}")
           PY
-          cargo run -p native-whisperx-cli -- \
+          cargo run -p native-whisperx-cli --no-default-features --features standard -- \
             parity-bench-summary "${{ steps.parity.outputs.benchmark_report }}" \
             > "${{ steps.parity.outputs.benchmark_summary_report }}"
 
@@ -309,7 +309,7 @@ jobs:
             model_revision_args+=(--model-revision "${{ steps.parity.outputs.model_revision }}")
           fi
           cargo run -p native-whisperx-cli \
-            --features whisperx-compat,media-decode,silero-vad,pyannote-vad,pyannote-diarization,cuda \
+            --no-default-features --features standard,whisperx-compat,media-decode,silero-vad,pyannote-vad,pyannote-diarization,cuda \
             -- parity-bench tests/parity/rust-native-bench-fixtures.json \
             --root "${{ steps.parity.outputs.smoke_root }}" \
             --whisperx-command "${{ steps.parity.outputs.whisperx_command }}" \
@@ -324,7 +324,7 @@ jobs:
             --json \
             > "${{ steps.parity.outputs.cpu_benchmark_report }}" \
             2>> "${{ steps.parity.outputs.progress_log }}"
-          cargo run -p native-whisperx-cli -- \
+          cargo run -p native-whisperx-cli --no-default-features --features standard -- \
             parity-bench-summary "${{ steps.parity.outputs.cpu_benchmark_report }}" \
             > "${{ steps.parity.outputs.cpu_benchmark_summary_report }}"
 
@@ -336,7 +336,7 @@ jobs:
           set -euo pipefail
           mkdir -p "${{ steps.parity.outputs.output_dir }}"
           cargo run -p native-whisperx-cli \
-            --features whisperx-compat,media-decode,silero-vad,pyannote-vad,pyannote-diarization,cuda \
+            --no-default-features --features standard,whisperx-compat,media-decode,silero-vad,pyannote-vad,pyannote-diarization,cuda \
             -- parity-bench tests/parity/rust-native-multi-input-bench-fixtures.json \
             --root "${{ steps.parity.outputs.smoke_root }}" \
             --whisperx-command "${{ steps.parity.outputs.whisperx_command }}" \
@@ -385,7 +385,7 @@ jobs:
           if [[ -n "${{ steps.parity.outputs.ort_dylib_path }}" ]]; then
             summary_args+=("--ort-dylib-path" "${{ steps.parity.outputs.ort_dylib_path }}")
           fi
-          cargo run -p native-whisperx-cli -- "${summary_args[@]}" \
+          cargo run -p native-whisperx-cli --no-default-features --features standard -- "${summary_args[@]}" \
             > "${{ steps.parity.outputs.summary_report }}"
 
       - name: Upload parity artifacts

@@ -522,34 +522,38 @@ fn speakers_open_no_browser_serves_read_only_loopback_state() {
         html.contains("window.nativeWhisperxSessionToken"),
         "root page should expose the Speaker Directory session token"
     );
-    assert!(
-        html.find("window.nativeWhisperxSessionToken") < html.find(r#"type="module""#),
-        "session token must be injected before the React bundle starts"
-    );
-    assert!(
-        html.contains(r#"<div id="root"></div>"#),
-        "root page should serve the React application shell"
-    );
-    assert!(
-        !html.contains("const sessionToken"),
-        "root page should not serve the previous embedded static implementation"
-    );
-    let script_path = html_asset_path(&html, r#"src=""#);
-    let stylesheet_path = html_asset_path(&html, r#"href=""#);
+    // The React shell and its assets are embedded only with the default
+    // `speaker-directory-ui` feature; without it the page is a placeholder.
+    if cfg!(feature = "speaker-directory-ui") {
+        assert!(
+            html.find("window.nativeWhisperxSessionToken") < html.find(r#"type="module""#),
+            "session token must be injected before the React bundle starts"
+        );
+        assert!(
+            html.contains(r#"<div id="root"></div>"#),
+            "root page should serve the React application shell"
+        );
+        assert!(
+            !html.contains("const sessionToken"),
+            "root page should not serve the previous embedded static implementation"
+        );
+        let script_path = html_asset_path(&html, r#"src=""#);
+        let stylesheet_path = html_asset_path(&html, r#"href=""#);
 
-    let (status, headers, script) =
-        http_response("GET", &format!("{base}{script_path}"), &[], None);
-    assert_eq!(status, 200);
-    assert!(headers.contains("Content-Type: text/javascript; charset=utf-8"));
-    assert!(headers.contains("X-Content-Type-Options: nosniff"));
-    assert!(script.contains("nativeWhisperxSessionToken"));
+        let (status, headers, script) =
+            http_response("GET", &format!("{base}{script_path}"), &[], None);
+        assert_eq!(status, 200);
+        assert!(headers.contains("Content-Type: text/javascript; charset=utf-8"));
+        assert!(headers.contains("X-Content-Type-Options: nosniff"));
+        assert!(script.contains("nativeWhisperxSessionToken"));
 
-    let (status, headers, stylesheet) =
-        http_response("GET", &format!("{base}{stylesheet_path}"), &[], None);
-    assert_eq!(status, 200);
-    assert!(headers.contains("Content-Type: text/css; charset=utf-8"));
-    assert!(headers.contains("X-Content-Type-Options: nosniff"));
-    assert!(stylesheet.contains(":root"));
+        let (status, headers, stylesheet) =
+            http_response("GET", &format!("{base}{stylesheet_path}"), &[], None);
+        assert_eq!(status, 200);
+        assert!(headers.contains("Content-Type: text/css; charset=utf-8"));
+        assert!(headers.contains("X-Content-Type-Options: nosniff"));
+        assert!(stylesheet.contains(":root"));
+    }
 
     let (status, body) = http_request("GET", &format!("{}/api/state", url.trim_end_matches('/')));
     assert_eq!(status, 200);

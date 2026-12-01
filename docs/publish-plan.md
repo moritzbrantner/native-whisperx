@@ -146,10 +146,16 @@ cargo package -p native-whisperx --allow-dirty --locked
 cargo package -p native-whisperx-cli --locked --list
 ```
 
-These package dry-runs intentionally use only the Rust toolchain. They must not
-install or invoke Bun, Node, npm, or Vite. The `native-whisperx-cli` crate
-packages the checked-in Speaker Directory UI production assets from
-`crates/native-whisperx-cli/speaker-directory-ui/dist/`.
+Before packaging `native-whisperx-cli`, build the Speaker Directory UI so the
+package ships it prebuilt (ADR 0023). `dist/` is ignored in git and listed in
+the crate's `include`:
+
+```bash
+bash scripts/prepare-ui-resources.sh
+(cd crates/native-whisperx-cli/speaker-directory-ui && bun install --frozen-lockfile && bun run build)
+```
+
+The `package dry-run` workflow does this before each CLI package step.
 
 After manual library publication, run the CLI postconditions locally or select
 `cli-post-library-publish` in the manual `package dry-run` workflow:

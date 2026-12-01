@@ -18,4 +18,7 @@
 .native-whisperx-output/
 
 /crates/native-whisperx-cli/speaker-directory-ui/vendor/
+# Speaker Directory UI build output: build.rs builds it into OUT_DIR, and the
+# release job builds it here only to ship it in the packaged crate.
+/crates/native-whisperx-cli/speaker-directory-ui/dist/
 /.native-whisperx/
