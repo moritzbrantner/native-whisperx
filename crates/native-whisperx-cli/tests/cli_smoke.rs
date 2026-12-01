@@ -122,20 +122,32 @@ fn default_cli_packaging_includes_release_runtime_paths() {
 
     let metadata: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("cargo metadata json");
-    let default_features = metadata["packages"]
+    let features = metadata["packages"]
         .as_array()
         .and_then(|packages| {
             packages
                 .iter()
                 .find(|package| package["name"] == "native-whisperx-cli")
         })
-        .and_then(|package| package["features"]["default"].as_array())
-        .expect("native-whisperx-cli default features");
-    let includes = |feature: &str| {
-        default_features
-            .iter()
-            .any(|enabled| enabled.as_str() == Some(feature))
-    };
+        .and_then(|package| package["features"].as_object())
+        .expect("native-whisperx-cli features");
+    // Expand `default` through local feature groups such as `standard`.
+    let mut default_features = std::collections::BTreeSet::new();
+    let mut pending = vec!["default".to_string()];
+    while let Some(feature) = pending.pop() {
+        for enabled in features
+            .get(&feature)
+            .and_then(|value| value.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|value| value.as_str())
+        {
+            if default_features.insert(enabled.to_string()) && features.contains_key(enabled) {
+                pending.push(enabled.to_string());
+            }
+        }
+    }
+    let includes = |feature: &str| default_features.contains(feature);
 
     for feature in ["pyannote-vad", "pyannote-diarization", "translation"] {
         assert!(
@@ -522,34 +534,38 @@ fn speakers_open_no_browser_serves_read_only_loopback_state() {
         html.contains("window.nativeWhisperxSessionToken"),
         "root page should expose the Speaker Directory session token"
     );
-    assert!(
-        html.find("window.nativeWhisperxSessionToken") < html.find(r#"type="module""#),
-        "session token must be injected before the React bundle starts"
-    );
-    assert!(
-        html.contains(r#"<div id="root"></div>"#),
-        "root page should serve the React application shell"
-    );
-    assert!(
-        !html.contains("const sessionToken"),
-        "root page should not serve the previous embedded static implementation"
-    );
-    let script_path = html_asset_path(&html, r#"src=""#);
-    let stylesheet_path = html_asset_path(&html, r#"href=""#);
+    // The React shell and its assets are embedded only with the default
+    // `speaker-directory-ui` feature; without it the page is a placeholder.
+    if cfg!(feature = "speaker-directory-ui") {
+        assert!(
+            html.find("window.nativeWhisperxSessionToken") < html.find(r#"type="module""#),
+            "session token must be injected before the React bundle starts"
+        );
+        assert!(
+            html.contains(r#"<div id="root"></div>"#),
+            "root page should serve the React application shell"
+        );
+        assert!(
+            !html.contains("const sessionToken"),
+            "root page should not serve the previous embedded static implementation"
+        );
+        let script_path = html_asset_path(&html, r#"src=""#);
+        let stylesheet_path = html_asset_path(&html, r#"href=""#);
 
-    let (status, headers, script) =
-        http_response("GET", &format!("{base}{script_path}"), &[], None);
-    assert_eq!(status, 200);
-    assert!(headers.contains("Content-Type: text/javascript; charset=utf-8"));
-    assert!(headers.contains("X-Content-Type-Options: nosniff"));
-    assert!(script.contains("nativeWhisperxSessionToken"));
+        let (status, headers, script) =
+            http_response("GET", &format!("{base}{script_path}"), &[], None);
+        assert_eq!(status, 200);
+        assert!(headers.contains("Content-Type: text/javascript; charset=utf-8"));
+        assert!(headers.contains("X-Content-Type-Options: nosniff"));
+        assert!(script.contains("nativeWhisperxSessionToken"));
 
-    let (status, headers, stylesheet) =
-        http_response("GET", &format!("{base}{stylesheet_path}"), &[], None);
-    assert_eq!(status, 200);
-    assert!(headers.contains("Content-Type: text/css; charset=utf-8"));
-    assert!(headers.contains("X-Content-Type-Options: nosniff"));
-    assert!(stylesheet.contains(":root"));
+        let (status, headers, stylesheet) =
+            http_response("GET", &format!("{base}{stylesheet_path}"), &[], None);
+        assert_eq!(status, 200);
+        assert!(headers.contains("Content-Type: text/css; charset=utf-8"));
+        assert!(headers.contains("X-Content-Type-Options: nosniff"));
+        assert!(stylesheet.contains(":root"));
+    }
 
     let (status, body) = http_request("GET", &format!("{}/api/state", url.trim_end_matches('/')));
     assert_eq!(status, 200);

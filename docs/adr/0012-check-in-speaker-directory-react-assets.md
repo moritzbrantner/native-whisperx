@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted.
+Superseded by [ADR 0023](0023-build-speaker-directory-ui-in-build-rs.md) (owner decision 2026-12-01).
 
 ## Context
 

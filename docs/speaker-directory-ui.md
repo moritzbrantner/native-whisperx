@@ -7,8 +7,8 @@ not the repository website.
 Domain language stays in `CONTEXT.md`: Speaker Directory, Speaker Library,
 Speaker Trace, Confirmed Speaker Profile, Draft Speaker Profile, Anonymous
 Speaker Label, and identity-versus-trace separation. Implementation details
-such as Bun, Vite, React, and checked-in production assets belong in this
-document and ADR 0012, not in the glossary.
+such as Bun, Vite, React, and how the CLI embeds the production build belong in
+this document and ADR 0023, not in the glossary.
 
 ## Frontend Verification
 
@@ -16,27 +16,29 @@ Run from `crates/native-whisperx-cli/speaker-directory-ui`:
 
 ```bash
 bun run check
-git diff --exit-code -- dist
 ```
 
-`bun run check` requires Bun and the frontend dependency set. It checks source
-formatting, TypeScript, React tests, production build output, and normalizes the
-checked-in `dist/` asset formatting. The `git diff` command catches stale
-checked-in production assets after the build.
+`bun run check` requires Bun and the frontend dependency set. It prepares the
+pinned browser resources and checks source formatting, TypeScript, React tests
+and the production build. The build output in `dist/` is ignored, not
+committed (ADR 0023).
 
-## Rust-Only Verification
+## How the CLI embeds the UI
 
-These commands intentionally require only the Rust toolchain and the checked-in
-repository contents:
+The default `speaker-directory-ui` feature embeds the UI. In a source checkout,
+`crates/native-whisperx-cli/build.rs` builds it with Bun into Cargo's
+`OUT_DIR` and generates the asset table, so Cargo builds need Bun. A missing
+Bun fails with instructions. The packaged crate instead ships the prebuilt
+`dist/` built by the release job, so `cargo install native-whisperx-cli` from
+crates.io needs no Bun.
+
+To build or test without the UI and without Bun:
 
 ```bash
-cargo test -p native-whisperx-cli speakers_open_no_browser -- --nocapture
-cargo package -p native-whisperx-cli --allow-dirty --no-verify
+cargo test -p native-whisperx-cli --no-default-features --features standard speakers_open_no_browser -- --nocapture
 ```
 
-Cargo builds and package dry-runs must not run Bun, Node, npm, or Vite. The CLI
-crate serves the already checked-in production assets from
-`crates/native-whisperx-cli/speaker-directory-ui/dist/`.
+Without the feature, `speakers open` serves a placeholder page and the same API.
 
 ## PRD Trace
 

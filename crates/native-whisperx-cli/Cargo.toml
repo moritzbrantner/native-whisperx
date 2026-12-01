@@ -11,9 +11,13 @@ documentation = "https://docs.rs/native-whisperx-cli"
 keywords.workspace = true
 categories.workspace = true
 readme = "../../README.md"
+# The packaged crate ships the prebuilt Speaker Directory UI (built by the
+# release job before `cargo package`) instead of its sources, so `cargo install`
+# from crates.io needs no Bun. In a source checkout build.rs builds it instead.
 include = [
     "Cargo.toml",
     "../../README.md",
+    "build.rs",
     "speaker-directory-ui/dist/**",
     "src/**",
 ]
@@ -46,7 +50,11 @@ tempfile.workspace = true
 zip.workspace = true
 
 [features]
-default = [
+default = ["standard", "speaker-directory-ui"]
+# The default backends without the embedded UI. CI jobs that do not exercise the
+# Speaker Directory UI build with `--no-default-features --features standard`
+# so they do not need Bun.
+standard = [
     "native",
     "translation",
     "media-decode",
@@ -54,6 +62,9 @@ default = [
     "silero-vad",
     "pyannote-diarization",
 ]
+# Embed the Speaker Directory React UI; build.rs builds it with Bun from a source
+# checkout or uses the prebuilt bundle shipped in the packaged crate.
+speaker-directory-ui = []
 native = ["native-whisperx/native"]
 translation = ["native-whisperx/translation"]
 cuda = ["native-whisperx/cuda"]
