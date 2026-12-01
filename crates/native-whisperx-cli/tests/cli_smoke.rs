@@ -122,20 +122,32 @@ fn default_cli_packaging_includes_release_runtime_paths() {
 
     let metadata: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("cargo metadata json");
-    let default_features = metadata["packages"]
+    let features = metadata["packages"]
         .as_array()
         .and_then(|packages| {
             packages
                 .iter()
                 .find(|package| package["name"] == "native-whisperx-cli")
         })
-        .and_then(|package| package["features"]["default"].as_array())
-        .expect("native-whisperx-cli default features");
-    let includes = |feature: &str| {
-        default_features
-            .iter()
-            .any(|enabled| enabled.as_str() == Some(feature))
-    };
+        .and_then(|package| package["features"].as_object())
+        .expect("native-whisperx-cli features");
+    // Expand `default` through local feature groups such as `standard`.
+    let mut default_features = std::collections::BTreeSet::new();
+    let mut pending = vec!["default".to_string()];
+    while let Some(feature) = pending.pop() {
+        for enabled in features
+            .get(&feature)
+            .and_then(|value| value.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|value| value.as_str())
+        {
+            if default_features.insert(enabled.to_string()) && features.contains_key(enabled) {
+                pending.push(enabled.to_string());
+            }
+        }
+    }
+    let includes = |feature: &str| default_features.contains(feature);
 
     for feature in ["pyannote-vad", "pyannote-diarization", "translation"] {
         assert!(
