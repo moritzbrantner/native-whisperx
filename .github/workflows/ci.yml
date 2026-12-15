@@ -107,9 +107,9 @@ jobs:
         uses: ./.github/actions/activate-source-deps
 
       - name: Install FFmpeg runtime
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes ffmpeg
+        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@48ad5f0c0884dde96c65dea269c487c85fc04bda # main
+        with:
+          packages: ffmpeg
 
       # build.rs builds the Speaker Directory UI (default `speaker-directory-ui` feature).
       - name: Install Bun
@@ -186,9 +186,9 @@ jobs:
         uses: ./.github/actions/activate-source-deps
 
       - name: Install FFmpeg runtime
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes ffmpeg
+        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@48ad5f0c0884dde96c65dea269c487c85fc04bda # main
+        with:
+          packages: ffmpeg
 
       - name: Test optional feature set
         run: cargo test --workspace ${{ matrix.cargo-args }}
