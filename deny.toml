@@ -61,6 +61,8 @@ skip = [
     { crate = "thiserror@1.0.69", reason = "Transitive through sysctl/gemm while workspace dependencies use thiserror 2." },
     { crate = "thiserror-impl@1.0.69", reason = "Procedural macro pair for thiserror 1 from sysctl/gemm." },
     { crate = "windows-sys@0.52.0", reason = "Transitive through ring while other Windows-only dependencies use windows-sys 0.61." },
+    { crate = "windows-sys@0.61.2", reason = "Most Windows-only dependencies still use windows-sys 0.61 while console 0.16.8 requires windows-sys 0.101." },
+    { crate = "windows-link@0.2.1", reason = "Paired with windows-sys 0.61 while console 0.16.8 pulls windows-link 0.101 through windows-sys 0.101." },
 ]
 
 [sources]
