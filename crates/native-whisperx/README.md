@@ -139,6 +139,13 @@ text, detected language, segment boundaries, word and character timings,
 diagnostics, and metadata remain available even when translation fails. The
 translated result keeps segment timing and ordered model provenance separately;
 source-language word and character alignments are not copied onto target text.
+The same path handles plain OCR through `translate_timed_text`. Direct and pivot
+plans borrow the source text until a provider replaces it and build the result
+once, after the last leg. Adding source word or character alignments does not
+increase the executor's allocation volume. The `translation_allocations` test
+compares identical input text with and without alignments using a local echo
+provider, excluding model loading and inference.
+
 Use `translate_transcription_with_control` for progress and cooperative
 cancellation at translation-leg and segment boundaries.
 

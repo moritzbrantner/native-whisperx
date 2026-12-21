@@ -28,6 +28,25 @@ class ProductBoundaryTests(unittest.TestCase):
     def test_repository_boundary_matches_current_manifests(self) -> None:
         self.assertEqual(self.validate(), [])
 
+    def test_rejects_test_tools_in_runtime_and_build_dependencies(self) -> None:
+        for product, package in [
+            ("native-whisperx", "allocation-counter"),
+            ("native-whisperx-cli", "assert_cmd"),
+        ]:
+            for table in ("dependencies", "build-dependencies"):
+                for targeted in (False, True):
+                    with self.subTest(product=product, table=table, targeted=targeted):
+                        manifests = copy.deepcopy(self.product_manifests)
+                        manifest = manifests[product]
+                        if targeted:
+                            manifest = manifest.setdefault("target", {}).setdefault("cfg(unix)", {})
+                        manifest.setdefault(table, {})["tool"] = {"package": package, "version": "*"}
+                        errors = self.validate(manifests=manifests)
+                        self.assertTrue(
+                            any(package in error and "test-only" in error for error in errors),
+                            errors,
+                        )
+
     def test_rejects_moving_audio_decode_back_into_library(self) -> None:
         manifests = copy.deepcopy(self.product_manifests)
         manifests["native-whisperx"]["dependencies"]["symphonia"] = "0.5"

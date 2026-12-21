@@ -408,6 +408,15 @@ fn assert_direct_result(translated: &TranslatedTranscriptionResult) {
     assert_eq!(transcript.segments[1].start_seconds(), Some(3.0));
     assert_eq!(transcript.segments[1].end_seconds(), Some(4.75));
     assert_eq!(transcript.segments[0].language.as_deref(), Some("en"));
+    assert_eq!(transcript.segments[0].confidence(), Some(0.98));
+    assert!(transcript.segments[0].is_final);
+    assert_eq!(
+        transcript.segments[0]
+            .attributes
+            .get("segment")
+            .map(String::as_str),
+        Some("first")
+    );
     assert_eq!(
         transcript.segments[0].speaker.as_deref(),
         Some("SPEAKER_00")

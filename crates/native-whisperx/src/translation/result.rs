@@ -2,10 +2,10 @@
 
 use audio_analysis_transcription::TranscriptionPipelineResponse;
 use serde::Serialize;
-use std::{path::PathBuf, time::Instant};
+use std::{borrow::Cow, path::PathBuf, time::Instant};
 
 use super::{CuratedLanguage, TranslationLeg, TranslationPlan, TranslationPlanProvenance};
-use crate::transcript_contract::{clear_segment_alignment, TranscriptionContractExt};
+use crate::transcript_contract::{translated_segment, TranscriptionContractExt};
 use crate::workflow::{
     CancellationHandle, FiniteCancellation, NoopTranscriptionProgressObserver,
     TranscriptionProgressEvent, TranscriptionProgressObserver, TranscriptionProgressTask,
@@ -247,7 +247,13 @@ pub fn translate_timed_text_with_control(
         return Ok(cancelled_translation(file_index, input, observer, started));
     }
 
-    let mut transcript = source.clone();
+    // Only the current text crosses translation legs. Leave alignments and
+    // metadata in the borrowed source until the final leg succeeds.
+    let mut texts: Vec<_> = source
+        .segments
+        .iter()
+        .map(|segment| Cow::Borrowed(segment.text.as_str()))
+        .collect();
     observer.observe(TranscriptionProgressEvent::TaskStart {
         file_index,
         task: TranscriptionProgressTask::Translation,
@@ -272,12 +278,8 @@ pub fn translate_timed_text_with_control(
         if cancellation.is_cancelled() {
             return Ok(cancelled_translation(file_index, input, observer, started));
         }
-        if let Some(segment_index) = transcript
-            .segments
-            .iter()
-            .find(|segment| !segment.text.trim().is_empty())
-            .map(|segment| segment.index)
-        {
+        if let Some(first) = texts.iter().position(|text| !text.trim().is_empty()) {
+            let segment_index = source.segments[first].index;
             if let Err(source) = provider.prepare_leg(leg, file_index, observer) {
                 let error = TranslationError::LegFailed {
                     leg_index,
@@ -300,16 +302,16 @@ pub fn translate_timed_text_with_control(
         if cancellation.is_cancelled() {
             return Ok(cancelled_translation(file_index, input, observer, started));
         }
-        for segment in &mut transcript.segments {
+        for (segment, text) in source.segments.iter().zip(&mut texts) {
             if cancellation.is_cancelled() {
                 return Ok(cancelled_translation(file_index, input, observer, started));
             }
-            let source_text = segment.text.trim();
+            let source_text = text.trim();
             if source_text.is_empty() {
                 continue;
             }
-            segment.text = match provider.translate_segment(leg, source_text) {
-                Ok(translated) => translated,
+            *text = match provider.translate_segment(leg, source_text) {
+                Ok(translated) => Cow::Owned(translated),
                 Err(source) => {
                     let error = TranslationError::LegFailed {
                         leg_index,
@@ -349,14 +351,21 @@ pub fn translate_timed_text_with_control(
         }
     }
 
-    let target_language = plan.target().code().to_string();
-    for segment in &mut transcript.segments {
-        segment.language = Some(target_language.clone());
-        clear_segment_alignment(segment).map_err(|error| TranslationError::InvalidTranscript {
-            detail: error.to_string(),
-        })?;
+    let target_language = plan.target().code();
+    let mut segments = Vec::with_capacity(texts.len());
+    for (segment, text) in source.segments.iter().zip(texts) {
+        let translated =
+            translated_segment(segment, text.into_owned(), target_language).map_err(|error| {
+                TranslationError::InvalidTranscript {
+                    detail: error.to_string(),
+                }
+            })?;
+        segments.push(translated);
     }
-    transcript.language = Some(target_language);
+    let mut transcript = media_core::TranscriptionContract::new(segments);
+    transcript.source = source.source.clone();
+    transcript.attributes = source.attributes.clone();
+    transcript.language = Some(target_language.to_owned());
     transcript.text = Some(transcript.joined_text());
 
     let result = TranslatedTranscriptionResult {

@@ -5,29 +5,38 @@ pub(crate) trait TranscriptionContractExt {
     fn text_or_joined(&self) -> String;
 }
 
-pub(crate) fn clear_segment_alignment(
-    segment: &mut TranscriptSegmentContract,
-) -> media_core::Result<()> {
-    let confidence = segment.confidence();
-    let mut replacement = TranscriptSegmentContract::new(segment.index, segment.text.clone())
+/// Only segment-level facts carry over to translated text.
+pub(crate) fn translated_segment(
+    segment: &TranscriptSegmentContract,
+    text: String,
+    language: &str,
+) -> media_core::Result<TranscriptSegmentContract> {
+    let mut replacement = TranscriptSegmentContract::new(segment.index, text)
         .with_time_range(segment.start_seconds(), segment.end_seconds())?
-        .with_confidence(confidence)?;
-    replacement.language = segment.language.clone();
+        .with_confidence(segment.confidence())?;
+    replacement.language = Some(language.to_owned());
     replacement.speaker = segment.speaker.clone();
     replacement.is_final = segment.is_final;
     replacement.attributes = segment.attributes.clone();
-    *segment = replacement;
-    Ok(())
+    Ok(replacement)
 }
 
 impl TranscriptionContractExt for TranscriptionContract {
     fn joined_text(&self) -> String {
-        self.segments
+        let parts = self
+            .segments
             .iter()
             .map(|segment| segment.text.trim())
-            .filter(|text| !text.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ")
+            .filter(|text| !text.is_empty());
+        let bytes = parts.clone().map(|text| text.len() + 1).sum::<usize>();
+        let mut joined = String::with_capacity(bytes.saturating_sub(1));
+        for part in parts {
+            if !joined.is_empty() {
+                joined.push(' ');
+            }
+            joined.push_str(part);
+        }
+        joined
     }
 
     fn text_or_joined(&self) -> String {
