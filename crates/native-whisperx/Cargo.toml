@@ -106,4 +106,5 @@ pyannote-vad = ["audio-analysis-transcription/pyannote-vad"]
 whisperx-compat = ["audio-analysis-transcription/external-whisperx"]
 
 [dev-dependencies]
+allocation-counter = "0.8.1"
 tempfile.workspace = true

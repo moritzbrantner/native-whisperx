@@ -89,7 +89,7 @@ use audio_analysis_transcription::{TranscriptionPipelineRequest, TranscriptionPi
 use crate::config::{DevicePreference, NativeOpusMtTranslationProviderConfig, TranslationConfig};
 use crate::config::{NativeWhisperxConfig, NativeWhisperxError};
 #[cfg(any(feature = "translation", test))]
-use crate::transcript_contract::{clear_segment_alignment, TranscriptionContractExt};
+use crate::transcript_contract::{translated_segment, TranscriptionContractExt};
 use crate::workflow::NativeProgressContext;
 #[cfg(feature = "translation")]
 use crate::workflow::{
@@ -322,9 +322,8 @@ pub(crate) fn translate_response_segments(
         if source_text.is_empty() {
             continue;
         }
-        segment.text = translator.translate_segment(source_text, &options)?;
-        segment.language = Some(options.target_language.clone());
-        clear_segment_alignment(segment)
+        let text = translator.translate_segment(source_text, &options)?;
+        *segment = translated_segment(segment, text, &options.target_language)
             .map_err(|error| NativeWhisperxError::Transcription(error.to_string()))?;
     }
     response.transcript.attributes.insert(
