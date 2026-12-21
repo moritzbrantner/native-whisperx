@@ -61,6 +61,10 @@ TRANSLATION_EXCEPTION_DEPENDENCIES = {
     "model-runtime",
     "sentencepiece-rs",
 }
+TEST_ONLY_PACKAGES = {
+    "native-whisperx": {"allocation-counter", "tempfile"},
+    "native-whisperx-cli": {"assert_cmd", "predicates"},
+}
 EXPECTED_DIRECT_PACKAGES = {
     "native-whisperx": {
         "candle-core",
@@ -77,19 +81,18 @@ EXPECTED_DIRECT_PACKAGES = {
         "serde",
         "serde_json",
         "sha2",
-        "tempfile",
+        *TEST_ONLY_PACKAGES["native-whisperx"],
         "thiserror",
     },
     "native-whisperx-cli": {
         "anyhow",
-        "assert_cmd",
+        *TEST_ONLY_PACKAGES["native-whisperx-cli"],
         "clap",
         "glob",
         # System entropy for loopback session tokens; not an owned RNG.
         "getrandom",
         "indicatif",
         "native-whisperx",
-        "predicates",
         # Typed product HTTP requests; provider DTOs remain upstream.
         "serde",
         "serde_json",
@@ -117,19 +120,15 @@ def load_product_manifests() -> dict[str, dict]:
 
 
 def dependency_tables(manifest: dict):
-    for name in ("dependencies", "dev-dependencies", "build-dependencies"):
-        table = manifest.get(name, {})
-        if isinstance(table, dict):
-            yield table
     targets = manifest.get("target", {})
+    sections = [manifest]
     if isinstance(targets, dict):
-        for target in targets.values():
-            if not isinstance(target, dict):
-                continue
-            for name in ("dependencies", "dev-dependencies", "build-dependencies"):
-                table = target.get(name, {})
-                if isinstance(table, dict):
-                    yield table
+        sections.extend(target for target in targets.values() if isinstance(target, dict))
+    for section in sections:
+        for name in ("dependencies", "dev-dependencies", "build-dependencies"):
+            table = section.get(name, {})
+            if isinstance(table, dict):
+                yield name, table
 
 
 def resolve_package_name(alias: str, spec: object, workspace_dependencies: dict) -> str:
@@ -146,13 +145,18 @@ def resolve_package_name(alias: str, spec: object, workspace_dependencies: dict)
     return alias
 
 
-def direct_packages(manifest: dict, workspace_dependencies: dict) -> tuple[set[str], list[str]]:
+def direct_packages(
+    manifest: dict, workspace_dependencies: dict, test_only: set[str]
+) -> tuple[set[str], list[str]]:
     packages: set[str] = set()
     errors: list[str] = []
-    for table in dependency_tables(manifest):
+    for name, table in dependency_tables(manifest):
         for alias, spec in table.items():
             try:
-                packages.add(resolve_package_name(alias, spec, workspace_dependencies))
+                package = resolve_package_name(alias, spec, workspace_dependencies)
+                packages.add(package)
+                if name != "dev-dependencies" and package in test_only:
+                    errors.append(f"test-only package {package} is not allowed in {name}")
             except ValueError as error:
                 errors.append(str(error))
     return packages, errors
@@ -268,7 +272,9 @@ def validate(boundary: dict, workspace_manifest: dict, product_manifests: dict[s
         if not isinstance(manifest, dict):
             errors.append(f"missing product manifest: {product_name}")
             continue
-        packages, resolution_errors = direct_packages(manifest, workspace_dependencies)
+        packages, resolution_errors = direct_packages(
+            manifest, workspace_dependencies, TEST_ONLY_PACKAGES[product_name]
+        )
         errors.extend(f"{product_name}: {error}" for error in resolution_errors)
         all_product_packages |= packages
 
