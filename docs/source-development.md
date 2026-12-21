@@ -28,10 +28,6 @@ Source-mode verification proves that Native WhisperX works against the exact loc
 
 After activation, run Cargo with `--locked` so verification proves the reconciled source graph rather than silently changing it again. The wrapper's lifecycle can be checked without private source access by running `python3 scripts/test_source_deps.py`.
 
-Cross-repository source verification belongs to the local coding loop because the upstream source repository is private while Native WhisperX is public. GitHub-hosted CI must not require a PAT or repository secret merely to reproduce ordinary implementation work. The local loop records the exact source revisions and verification commands used for the candidate.
-
-Ordinary GitHub CI remains repository-local and may continue to exercise the last published dependency graph. A red registry-only dependency check caused solely by an intentionally unreleased upstream source change is release/distribution evidence, not a reason to publish during feature work.
-
 Registry-only resolution remains mandatory before a Native WhisperX release. That later release task deactivates source mode, publishes or selects the required package versions through the release system, and verifies a clean checkout without patches.
 
 ## Registry mode status
