@@ -223,7 +223,7 @@ fn live_progress_reports_window_failure_before_typed_error_end() {
 #[test]
 fn live_transcript_error_is_also_reported_as_progress_failure() {
     let mut session = session();
-    let mut reader = Cursor::new(pcm_bytes(5.0));
+    let mut reader = Cursor::new(pcm_bytes(60.0));
     let mut processor = TranscriptErrorProcessor;
     let mut progress = RecordingProgress::default();
     let cancellation = CancellationHandle::new();
@@ -254,6 +254,35 @@ fn live_transcript_error_is_also_reported_as_progress_failure() {
     ));
 }
 
+#[test]
+fn feed_end_processes_audio_no_complete_window_contained() {
+    // (feed seconds, expected window bounds)
+    for (seconds, expected) in [
+        (3.0, vec![(0.0, 3.0)]),
+        (6.0, vec![(0.0, 5.0), (2.5, 6.0)]),
+        // The last complete window already contained everything.
+        (7.5, vec![(0.0, 5.0), (2.5, 7.5)]),
+    ] {
+        let mut session = session();
+        let mut processor = RecordingProcessor::default();
+
+        let report = session.ingest_reader(&mut Cursor::new(pcm_bytes(seconds)), &mut processor);
+
+        assert_eq!(processor.bounds, expected, "{seconds} second feed");
+        assert_eq!(report.window_count, expected.len());
+        assert!(!report.failed());
+    }
+}
+
+#[test]
+fn feed_end_window_failure_is_reported() {
+    let mut session = session();
+
+    let report = session.ingest_reader(&mut Cursor::new(pcm_bytes(3.0)), &mut FailingProcessor);
+
+    assert!(report.failed());
+}
+
 fn session() -> LivePcmIngestionSession {
     LivePcmIngestionSession::new(
         "session-1",
@@ -278,15 +307,17 @@ fn pcm_bytes(seconds: f64) -> Vec<u8> {
 #[derive(Default)]
 struct RecordingProcessor {
     window_count: usize,
+    bounds: Vec<(f64, f64)>,
 }
 
 impl LivePcmWindowProcessor for RecordingProcessor {
     fn process_window(
         &mut self,
-        _window: LivePcmWindow,
+        window: LivePcmWindow,
         _progress: &mut dyn LiveTranscriptionProgressObserver,
     ) -> Result<Vec<LiveTranscriptEvent>, LiveWindowProcessingError> {
         self.window_count += 1;
+        self.bounds.push((window.start_seconds, window.end_seconds));
         Ok(Vec::new())
     }
 }

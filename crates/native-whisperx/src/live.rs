@@ -351,6 +351,21 @@ impl LivePcmIngestionSession {
                                 pending_bytes.len()
                             ),
                         );
+                    } else if self.has_unheard_tail() {
+                        let mut context = LiveIngestionContext {
+                            processor,
+                            events: &mut events,
+                            sink,
+                            progress,
+                            cancellation,
+                            started,
+                        };
+                        let flushed = self.process_samples(None, &mut context);
+                        if let Err(message) = flushed {
+                            if !cancellation.is_cancelled() {
+                                self.emit_error(&mut events, sink, progress, started, message);
+                            }
+                        }
                     }
                     break;
                 }
@@ -371,13 +386,17 @@ impl LivePcmIngestionSession {
                             cancellation,
                             started,
                         };
-                        self.ingest_samples(&samples, &mut context)
+                        self.process_samples(Some(&samples), &mut context)
                     };
                     if let Err(message) = ingest_result {
                         if cancellation.is_cancelled() {
                             break;
                         }
                         self.emit_error(&mut events, sink, progress, started, message);
+                        break;
+                    }
+                    // The window reported an error event of its own.
+                    if self.failed {
                         break;
                     }
                 }
@@ -402,13 +421,29 @@ impl LivePcmIngestionSession {
         self.report(events)
     }
 
-    fn ingest_samples(
+    /// Whether the buffer holds audio that no processed window contained.
+    /// Between windows it always retains the overlap of the previous one.
+    fn has_unheard_tail(&self) -> bool {
+        let stats = self.windows.stats();
+        let config = self.windows.config();
+        let heard = if stats.windows_processed == 0 {
+            0
+        } else {
+            config.window_samples - config.hop_samples
+        };
+        stats.buffered_samples > heard
+    }
+
+    /// Processes every window that `samples` completes, or with `None` the
+    /// remaining audio at the end of the feed as one shorter window.
+    fn process_samples(
         &mut self,
-        samples: &[f32],
+        samples: Option<&[f32]>,
         context: &mut LiveIngestionContext<'_>,
     ) -> Result<(), String> {
-        let latest_ingested_audio_seconds = (self.windows.stats().samples_ingested
-            + samples.len() as u64) as f64
+        let new_samples = samples.map_or(0, <[f32]>::len) as u64;
+        let latest_ingested_audio_seconds = (self.windows.stats().samples_ingested + new_samples)
+            as f64
             / LIVE_PCM_SAMPLE_RATE as f64;
         let Self {
             session_id,
@@ -449,7 +484,11 @@ impl LivePcmIngestionSession {
                 Err(media_core::DetectError::InvalidArgument(message))
             }
         };
-        let result = windows.ingest(samples, &mut process, &|| cancellation.is_cancelled());
+        let cancelled = || cancellation.is_cancelled();
+        let result = match samples {
+            Some(samples) => windows.ingest(samples, &mut process, &cancelled),
+            None => windows.flush(&mut process, &cancelled),
+        };
         finish_bounded_window_call(result, callback_error, product_stopped, cancellation)
     }
 
@@ -792,7 +831,7 @@ impl LiveWindowState {
             })]);
         }
 
-        let stable_segments = self.mark_stable_segments(&observation);
+        self.update_stability(&observation);
         let sequence = self.next_sequence();
         let partial_segments = observation
             .segments
@@ -821,18 +860,32 @@ impl LiveWindowState {
             segments: partial_segments,
         })];
 
-        for stable_segment in stable_segments {
-            if stable_segment.end_seconds
-                <= observation.window_end_seconds - self.config.finalize_lag_seconds
-            {
+        let final_before = observation.window_end_seconds - self.config.finalize_lag_seconds;
+        let (mut ready, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending_segments)
+            .into_iter()
+            .partition(|segment| segment.stable && segment.end_seconds <= final_before);
+        ready.sort_by(|left, right| left.start_seconds.total_cmp(&right.start_seconds));
+        for segment in ready {
+            // Every overlapping window observed this speech; emit it once.
+            if !self.segment_matches_finalized(
+                segment.start_seconds,
+                segment.end_seconds,
+                &segment.normalized_text,
+            ) {
                 events.push(LiveTranscriptEvent::Final(
-                    self.finalize_segment(observation.session_id.clone(), stable_segment),
+                    self.finalize_segment(observation.session_id.clone(), segment),
                 ));
             }
         }
 
-        self.pending_segments
-            .retain(|segment| !(segment.stable && segment.finalized));
+        // Later windows start no earlier than this one, so an unconfirmed
+        // segment that ended before it can never be confirmed.
+        self.pending_segments = waiting
+            .into_iter()
+            .filter(|segment| {
+                segment.stable || segment.end_seconds > observation.window_start_seconds
+            })
+            .collect();
         self.add_pending_segments(observation);
 
         Ok(events)
@@ -852,85 +905,61 @@ impl LiveWindowState {
         sequence
     }
 
-    fn mark_stable_segments(
-        &mut self,
-        observation: &LiveWindowTranscriptObservation,
-    ) -> Vec<PendingLiveSegment> {
-        let mut stable_segments = Vec::new();
-        let finalized_segments = &self.finalized_segments;
-        let stability_tolerance_seconds = self.config.stability_tolerance_seconds;
-
+    /// A segment is stable while the latest window that contains it agrees with
+    /// it. Windows that have moved past the segment no longer change that, so
+    /// it can wait for the finalize lag.
+    fn update_stability(&mut self, observation: &LiveWindowTranscriptObservation) {
+        let tolerance = self.config.stability_tolerance_seconds;
         for pending in &mut self.pending_segments {
-            if pending.finalized
-                || segment_matches_finalized(
-                    finalized_segments,
-                    stability_tolerance_seconds,
-                    pending.start_seconds,
-                    pending.end_seconds,
-                    &pending.normalized_text,
-                )
-                || !windows_overlap(
-                    pending.window_start_seconds,
-                    pending.window_end_seconds,
-                    observation.window_start_seconds,
-                    observation.window_end_seconds,
-                )
-            {
+            if !windows_overlap(
+                pending.window_start_seconds,
+                pending.window_end_seconds,
+                observation.window_start_seconds,
+                observation.window_end_seconds,
+            ) {
                 continue;
             }
-
-            if observation.segments.iter().any(|candidate| {
-                normalized_text(&candidate.text) == pending.normalized_text
-                    && seconds_within_tolerance(
-                        candidate.start_seconds,
-                        pending.start_seconds,
-                        self.config.stability_tolerance_seconds,
-                    )
+            let confirmed = observation.segments.iter().any(|candidate| {
+                seconds_within_tolerance(candidate.start_seconds, pending.start_seconds, tolerance)
                     && seconds_within_tolerance(
                         candidate.end_seconds,
                         pending.end_seconds,
-                        self.config.stability_tolerance_seconds,
+                        tolerance,
                     )
-            }) {
+                    && normalized_text(&candidate.text) == pending.normalized_text
+            });
+            let contained = pending.start_seconds >= observation.window_start_seconds + tolerance
+                && pending.end_seconds <= observation.window_end_seconds - tolerance;
+            if confirmed {
                 pending.stable = true;
-                stable_segments.push(pending.clone());
+            } else if contained {
+                pending.stable = false;
             }
         }
-
-        stable_segments
     }
 
     fn finalize_segment(
         &mut self,
         session_id: String,
-        mut stable_segment: PendingLiveSegment,
+        segment: PendingLiveSegment,
     ) -> LiveFinalTranscriptSegment {
         self.final_segment_count += 1;
-        stable_segment.finalized = true;
         self.finalized_segments.push(FinalizedLiveSegmentKey {
-            start_seconds: stable_segment.start_seconds,
-            end_seconds: stable_segment.end_seconds,
-            normalized_text: stable_segment.normalized_text.clone(),
+            start_seconds: segment.start_seconds,
+            end_seconds: segment.end_seconds,
+            normalized_text: segment.normalized_text.clone(),
         });
-
-        if let Some(pending) = self
-            .pending_segments
-            .iter_mut()
-            .find(|pending| pending.id == stable_segment.id)
-        {
-            pending.finalized = true;
-        }
 
         LiveFinalTranscriptSegment {
             session_id,
             sequence: self.next_sequence(),
             segment_id: format!("seg-{segment_id:06}", segment_id = self.final_segment_count),
-            start_seconds: stable_segment.start_seconds,
-            end_seconds: stable_segment.end_seconds,
-            start_at_utc: stable_segment.start_at_utc,
-            end_at_utc: stable_segment.end_at_utc,
-            text: stable_segment.normalized_text,
-            language: stable_segment.language,
+            start_seconds: segment.start_seconds,
+            end_seconds: segment.end_seconds,
+            start_at_utc: segment.start_at_utc,
+            end_at_utc: segment.end_at_utc,
+            text: segment.normalized_text,
+            language: segment.language,
         }
     }
 
@@ -948,10 +977,6 @@ impl LiveWindowState {
             }
 
             self.pending_segments.push(PendingLiveSegment {
-                id: format!(
-                    "{:.3}:{:.3}:{}",
-                    segment.start_seconds, segment.end_seconds, normalized_text
-                ),
                 window_start_seconds: observation.window_start_seconds,
                 window_end_seconds: observation.window_end_seconds,
                 start_seconds: segment.start_seconds,
@@ -961,7 +986,6 @@ impl LiveWindowState {
                 normalized_text,
                 language: segment.language,
                 stable: false,
-                finalized: false,
             });
         }
     }
@@ -984,7 +1008,6 @@ impl LiveWindowState {
 
 #[derive(Debug, Clone, PartialEq)]
 struct PendingLiveSegment {
-    id: String,
     window_start_seconds: f64,
     window_end_seconds: f64,
     start_seconds: f64,
@@ -994,7 +1017,6 @@ struct PendingLiveSegment {
     normalized_text: String,
     language: Option<String>,
     stable: bool,
-    finalized: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1318,6 +1340,94 @@ mod tests {
             })]
         );
         assert!(state.has_failed());
+    }
+
+    /// Feeds windows of the default size whose candidates lie inside them, as
+    /// native ASR windows do, and returns the finals as (window end, start, text).
+    fn finals_for(
+        config: LiveWindowingConfig,
+        window_count: usize,
+        heard: impl Fn(f64, f64) -> Vec<LiveAsrSegmentCandidate>,
+    ) -> (Vec<(f64, f64, String)>, LiveWindowState) {
+        let mut state = LiveWindowState::new(config).expect("valid config");
+        let mut finals = Vec::new();
+        for index in 0..window_count {
+            let start = index as f64 * config.hop_seconds;
+            let end = start + config.window_seconds;
+            for event in state
+                .observe_window(observation("session-1", start, end, end, heard(start, end)))
+                .expect("window accepted")
+            {
+                if let LiveTranscriptEvent::Final(segment) = event {
+                    finals.push((end, segment.start_seconds, segment.text));
+                }
+            }
+        }
+        (finals, state)
+    }
+
+    #[test]
+    fn confirmed_speech_becomes_final_after_the_lag_moved_past_its_windows() {
+        let speech = candidate(3.0, 4.5, "hello world");
+        let (finals, _) = finals_for(LiveWindowingConfig::default(), 4, |start, end| {
+            (start <= speech.start_seconds && speech.end_seconds <= end)
+                .then(|| speech.clone())
+                .into_iter()
+                .collect()
+        });
+
+        assert_eq!(finals, vec![(10.0, 3.0, "hello world".to_string())]);
+    }
+
+    #[test]
+    fn speech_heard_in_many_windows_becomes_final_once() {
+        let config = LiveWindowingConfig {
+            hop_seconds: 1.0,
+            finalize_lag_seconds: 2.0,
+            ..LiveWindowingConfig::default()
+        };
+        let speech = candidate(4.0, 4.5, "yes");
+        let (finals, _) = finals_for(config, 8, |start, end| {
+            (start <= speech.start_seconds && speech.end_seconds <= end)
+                .then(|| speech.clone())
+                .into_iter()
+                .collect()
+        });
+
+        assert_eq!(finals, vec![(7.0, 4.0, "yes".to_string())]);
+    }
+
+    #[test]
+    fn a_later_window_that_disagrees_withdraws_the_earlier_text() {
+        let config = LiveWindowingConfig {
+            hop_seconds: 1.0,
+            ..LiveWindowingConfig::default()
+        };
+        let (finals, _) = finals_for(config, 8, |start, end| {
+            if start > 4.0 {
+                Vec::new()
+            } else if end < 7.0 {
+                vec![candidate(4.0, 4.5, "yes")]
+            } else {
+                vec![candidate(4.0, 4.5, "yet")]
+            }
+        });
+
+        assert_eq!(finals, vec![(10.0, 4.0, "yet".to_string())]);
+    }
+
+    #[test]
+    fn unconfirmed_speech_is_forgotten_once_its_windows_have_passed() {
+        let (finals, state) = finals_for(LiveWindowingConfig::default(), 200, |start, _| {
+            vec![candidate(start + 0.5, start + 1.5, "only in this window")]
+        });
+
+        assert!(finals.is_empty());
+        assert!(
+            state.pending_segments.len() <= 2,
+            "{} segments still pending",
+            state.pending_segments.len()
+        );
     }
 
     fn observation(
