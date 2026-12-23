@@ -8,8 +8,9 @@ use audio_analysis_transcription::{
 };
 
 use crate::config::{AsrProvider, NativeWhisperxConfig, NativeWhisperxError, VadMethod};
-use crate::config_mapping::{
-    build_native_request_config_for_workflow, run_native_with_optional_alignment_and_progress,
+use crate::config_mapping::build_native_request_config_for_workflow;
+use crate::workflow::native_pipeline::{
+    run_native_with_optional_alignment_and_progress, run_native_with_selected_vad_and_progress,
 };
 use crate::workflow::NativeProgressContext;
 
@@ -78,9 +79,7 @@ pub(crate) fn run_with_progress_observer(
 
     match config.vad.method {
         VadMethod::Silero | VadMethod::Pyannote => {
-            return crate::config_mapping::run_native_with_selected_vad_and_progress(
-                request, config, progress,
-            );
+            return run_native_with_selected_vad_and_progress(request, config, progress);
         }
         VadMethod::Energy => {}
     }

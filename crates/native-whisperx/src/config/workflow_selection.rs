@@ -44,7 +44,7 @@ fn resolve_cached_silero_vad(
     }
     candidates
         .into_iter()
-        .find(|(path, _)| path.is_file() && crate::config_mapping::silero_vad_model_loads(path))
+        .find(|(path, _)| path.is_file() && crate::native_vad::silero_vad_model_loads(path))
 }
 
 /// `TORCH_HOME`, else `$XDG_CACHE_HOME/torch`, else `$HOME/.cache/torch`, as
@@ -488,7 +488,7 @@ mod tests {
         let empty_cache = tempfile::tempdir().expect("empty Hugging Face cache");
         let _env = EnvVarGuard::set("HF_HOME", empty_cache.path());
         let secret = "hf_secret_token";
-        let error = crate::build_transcription_request(&NativeWhisperxConfig {
+        let error = crate::config_mapping::build_transcription_request(&NativeWhisperxConfig {
             diarization: DiarizationConfig {
                 enabled: true,
                 model_selection: ConfigSelection::Automatic,

@@ -498,3 +498,322 @@ impl From<&NativeWhisperxConfig> for OutputConfig {
         OutputConfig::default()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[cfg(feature = "diarization")]
+    use crate::config::{
+        AlignmentConfig, AsrConfig, DiarizationConfig, TranslationConfig, VadConfig,
+    };
+    use crate::config::{InputSource, OutputFormat};
+    use crate::speaker_directory::{
+        speaker_library_path, SpeakerCorrectionRange, SpeakerDirectoryScope,
+        SpeakerDirectorySelection,
+    };
+    use crate::test_support::sine_into;
+    #[cfg(all(feature = "diarization", feature = "media-decode"))]
+    use crate::test_support::{
+        assert_selected_media_test_runtime, write_two_spoken_audio_track_media,
+    };
+    #[cfg(feature = "diarization")]
+    use crate::test_support::{other_model_library, timed_transcript, two_speaker_loaded_audio};
+    #[cfg(all(feature = "diarization", feature = "media-decode"))]
+    use audio_analysis_speakers::SpeakerLibrary;
+    #[cfg(feature = "diarization")]
+    use audio_analysis_transcription::SpeakerDiarizationResponse;
+    use std::fs;
+
+    #[cfg(feature = "diarization")]
+    #[test]
+    fn drafts_are_skipped_for_a_library_from_another_embedding_model(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let audio = two_speaker_loaded_audio();
+        let library_path = speaker_library_path(temp.path());
+        other_model_library()?.save(&library_path)?;
+        let before = fs::read(&library_path)?;
+
+        let response = save_drafts(
+            InputSource::Samples {
+                samples: audio.samples,
+                sample_rate: audio.sample_rate,
+                channels: 1,
+                source: None,
+            },
+            None,
+            temp.path(),
+        )?;
+
+        assert!(response
+            .diagnostics
+            .contains(&"speakerLibraryDraftProfilesSkipped=embedding-model-mismatch".to_string()));
+        assert_eq!(fs::read(&library_path)?, before);
+        Ok(())
+    }
+
+    #[cfg(all(feature = "diarization", feature = "media-decode"))]
+    #[test]
+    fn drafts_are_enrolled_from_the_selected_audio_track(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        assert_selected_media_test_runtime();
+        let temp = tempfile::tempdir()?;
+        let input = temp.path().join("two-spoken-audio-tracks.mkv");
+        write_two_spoken_audio_track_media(&input)?;
+
+        for track in [0, 1] {
+            let directory = temp.path().join(format!("speakers-{track}"));
+            save_drafts(
+                InputSource::Path {
+                    path: input.clone(),
+                },
+                Some(SelectedMediaInput::new(track)),
+                &directory,
+            )?;
+            let library = SpeakerLibrary::from_json_str(&fs::read_to_string(
+                speaker_library_path(&directory),
+            )?)?;
+            let enrolled = library.profiles().next().expect("draft").embeddings()[0].clone();
+
+            let audio = LoadedAudio::mono_16khz_from_source(
+                &audio_analysis_transcription::TranscriptionSource::Media {
+                    path: input.clone(),
+                    audio_stream: track,
+                },
+            )?;
+            let expected = audio_analysis_speakers::SpeakerEmbeddingExtractor::embed_speaker(
+                &mut SpectralSpeakerEmbedder::default(),
+                &SpeakerAudio::mono(&audio.samples[3_200..8_000], audio.sample_rate)?,
+            )?;
+            assert_eq!(enrolled, expected, "track {track}");
+        }
+        Ok(())
+    }
+
+    /// Saves the draft for one anonymous speaker heard from 0.2 to 0.5 s.
+    #[cfg(feature = "diarization")]
+    fn save_drafts(
+        input: InputSource,
+        selected_media: Option<SelectedMediaInput>,
+        speaker_directory: &Path,
+    ) -> std::result::Result<
+        audio_analysis_transcription::TranscriptionPipelineResponse,
+        Box<dyn std::error::Error>,
+    > {
+        let mut response = serde_json::from_value(serde_json::json!({
+            "accepted": true,
+            "operation": "transcribe",
+            "provider": "native",
+            "modelId": "fixture",
+            "transcript": timed_transcript(vec![("hello", 0.2, 0.5)])?,
+            "vadSegments": [],
+            "alignment": null,
+            "diarization": null,
+            "artifacts": [],
+            "diagnostics": []
+        }))
+        .map(
+            |mut response: audio_analysis_transcription::TranscriptionPipelineResponse| {
+                response.diarization = Some(SpeakerDiarizationResponse {
+                    accepted: true,
+                    operation: "audio.speakers.diarize".to_string(),
+                    model_id: "native-spectral-speaker-baseline".to_string(),
+                    runtime: audio_analysis_speakers::AudioRuntime::Heuristic,
+                    segments: vec![audio_analysis_speakers::SpeakerSegmentPrediction {
+                        speaker: "speaker_0".to_string(),
+                        start_seconds: 0.2,
+                        end_seconds: 0.5,
+                        score: Some(1.0),
+                    }],
+                    speaker_embeddings: None,
+                    diagnostics: Vec::new(),
+                });
+                response
+            },
+        )?;
+        crate::save_draft_speakers_from_response(
+            &mut response,
+            &NativeWhisperxConfig {
+                input,
+                asr: AsrConfig::default(),
+                translation: TranslationConfig::default(),
+                vad: VadConfig::default(),
+                alignment: AlignmentConfig::default(),
+                diarization: DiarizationConfig {
+                    enabled: true,
+                    model_id: "native-spectral-speaker-baseline".to_string(),
+                    save_draft_speakers: true,
+                    speaker_directory: SpeakerDirectorySelection {
+                        explicit_path: Some(speaker_directory.to_path_buf()),
+                        ..SpeakerDirectorySelection::default()
+                    },
+                    ..DiarizationConfig::default()
+                },
+                output: OutputConfig::default(),
+            },
+            selected_media,
+        )?;
+        Ok(response)
+    }
+
+    #[test]
+    fn correct_speaker_persists_confirmed_profile_and_writes_corrected_output() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let speaker_directory = temp.path().join("speakers");
+        let output_dir = temp.path().join("out");
+
+        let report = correct_speaker(SpeakerCorrectionRequest {
+            transcript: correction_transcript(),
+            audio: InputSource::Samples {
+                samples: correction_samples(),
+                sample_rate: 16_000,
+                channels: 1,
+                source: Some("sample.wav".to_string()),
+            },
+            from_speaker: "speaker_0".to_string(),
+            to_label: "Alice".to_string(),
+            speaker_id: Some("alice".to_string()),
+            ranges: Vec::new(),
+            speaker_directory: SpeakerDirectorySelection {
+                scope: SpeakerDirectoryScope::Auto,
+                explicit_path: Some(speaker_directory.clone()),
+            },
+            output: OutputConfig {
+                output_dir: Some(output_dir.clone()),
+                basename: Some("sample.corrected".to_string()),
+                formats: vec![OutputFormat::Json],
+                ..OutputConfig::default()
+            },
+        })
+        .expect("correction should succeed");
+
+        assert_eq!(report.profile_id, "alice");
+        assert_eq!(report.label, "Alice");
+        assert_eq!(report.corrected_from, "speaker_0");
+        assert!(!report.updated_existing_profile);
+        assert!(report.enrolled_seconds > 0.9);
+        assert_eq!(
+            report.transcript.segments[0].speaker.as_deref(),
+            Some("Alice")
+        );
+        assert_eq!(
+            report.transcript.segments[1].speaker.as_deref(),
+            Some("speaker_1")
+        );
+        assert!(speaker_library_path(&speaker_directory).is_file());
+        let library =
+            fs::read_to_string(speaker_library_path(&speaker_directory)).expect("library");
+        assert!(library.contains(r#""id": "alice""#));
+        assert!(library.contains(r#""status": "confirmed""#));
+        let corrected = output_dir.join("sample.corrected.json");
+        assert!(corrected.is_file());
+        assert!(fs::read_to_string(corrected)
+            .expect("corrected")
+            .contains("Alice"));
+    }
+
+    #[test]
+    fn correct_speaker_range_limits_relabeling() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let speaker_directory = temp.path().join("speakers");
+        let mut transcript = correction_transcript();
+        transcript.segments[1].speaker = Some("speaker_0".to_string());
+
+        let report = correct_speaker(SpeakerCorrectionRequest {
+            transcript,
+            audio: InputSource::Samples {
+                samples: correction_samples(),
+                sample_rate: 16_000,
+                channels: 1,
+                source: Some("sample.wav".to_string()),
+            },
+            from_speaker: "speaker_0".to_string(),
+            to_label: "Alice".to_string(),
+            speaker_id: Some("alice".to_string()),
+            ranges: vec![SpeakerCorrectionRange {
+                start_seconds: 0.0,
+                end_seconds: 1.0,
+            }],
+            speaker_directory: SpeakerDirectorySelection {
+                scope: SpeakerDirectoryScope::Auto,
+                explicit_path: Some(speaker_directory),
+            },
+            output: OutputConfig::default(),
+        })
+        .expect("correction should succeed");
+
+        assert_eq!(
+            report.transcript.segments[0].speaker.as_deref(),
+            Some("Alice")
+        );
+        assert_eq!(
+            report.transcript.segments[1].speaker.as_deref(),
+            Some("speaker_0")
+        );
+    }
+
+    #[test]
+    fn correct_speaker_rejects_empty_selected_audio() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let error = correct_speaker(SpeakerCorrectionRequest {
+            transcript: correction_transcript(),
+            audio: InputSource::Samples {
+                samples: correction_samples(),
+                sample_rate: 16_000,
+                channels: 1,
+                source: Some("sample.wav".to_string()),
+            },
+            from_speaker: "missing".to_string(),
+            to_label: "Alice".to_string(),
+            speaker_id: Some("alice".to_string()),
+            ranges: Vec::new(),
+            speaker_directory: SpeakerDirectorySelection {
+                scope: SpeakerDirectoryScope::Auto,
+                explicit_path: Some(temp.path().join("speakers")),
+            },
+            output: OutputConfig::default(),
+        })
+        .expect_err("missing source speaker should fail");
+
+        assert!(error
+            .to_string()
+            .contains("found no timed transcript segments"));
+    }
+
+    fn correction_transcript() -> TranscriptionContract {
+        let mut first = media_core::TranscriptSegmentContract::new(0, "hello")
+            .with_time_range(Some(0.0), Some(1.0))
+            .expect("valid first segment timing");
+        first.speaker = Some("speaker_0".to_string());
+        let mut word = media_core::TranscriptWordContract::new("hello")
+            .with_time_range(Some(0.1), Some(0.9))
+            .expect("valid word timing")
+            .with_confidence(Some(0.9))
+            .expect("valid word confidence");
+        word.speaker = Some("speaker_0".to_string());
+        first.push_word(word).expect("word should fit segment");
+        let mut second = media_core::TranscriptSegmentContract::new(1, "world")
+            .with_time_range(Some(1.0), Some(2.0))
+            .expect("valid second segment timing");
+        second.speaker = Some("speaker_1".to_string());
+        TranscriptionContract::new(vec![first, second])
+    }
+
+    fn correction_samples() -> Vec<f32> {
+        let sample_rate = 16_000;
+        let mut samples = vec![0.0_f32; sample_rate as usize * 2];
+        sine_into(
+            &mut samples[0..sample_rate as usize],
+            sample_rate,
+            0.0,
+            220.0,
+        );
+        sine_into(
+            &mut samples[sample_rate as usize..sample_rate as usize * 2],
+            sample_rate,
+            1.0,
+            440.0,
+        );
+        samples
+    }
+}

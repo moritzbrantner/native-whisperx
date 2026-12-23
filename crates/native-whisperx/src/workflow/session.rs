@@ -11,11 +11,10 @@ use crate::config::{
     AsrProvider, NativeWhisperxConfig, NativeWhisperxError, NativeWhisperxReport,
     SelectedMediaError, VadConfig,
 };
-use crate::config_mapping::{
-    build_native_request_config_for_workflow, build_native_vad_provider,
-    run_native_with_optional_alignment_and_progress,
-};
+use crate::config_mapping::build_native_request_config_for_workflow;
+use crate::native_vad::build_native_vad_provider;
 
+use super::native_pipeline::run_native_with_optional_alignment_and_progress;
 use super::{
     run_one_with_control_selected, validate_product_provider, CancellationHandle,
     FiniteTranscriptionOutcome, NativeProgressContext, NoopTranscriptionProgressObserver,

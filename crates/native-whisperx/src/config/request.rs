@@ -69,3 +69,56 @@ impl SelectedMediaInput {
         Self { audio_track }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_input_source_remains_exhaustively_matchable() {
+        fn legacy_source_kind(source: &InputSource) -> &'static str {
+            match source {
+                InputSource::Path { .. } => "path",
+                InputSource::Samples { .. } => "samples",
+            }
+        }
+
+        assert_eq!(
+            legacy_source_kind(&InputSource::Path {
+                path: PathBuf::from("sample.wav")
+            }),
+            "path"
+        );
+    }
+
+    #[test]
+    fn selected_media_api_keeps_legacy_config_input_serialization_unchanged() {
+        let config = NativeWhisperxConfig {
+            input: InputSource::Path {
+                path: PathBuf::from("sample.wav"),
+            },
+            asr: AsrConfig::default(),
+            translation: TranslationConfig::default(),
+            vad: VadConfig::default(),
+            alignment: AlignmentConfig::default(),
+            diarization: DiarizationConfig::default(),
+            output: OutputConfig::default(),
+        };
+
+        let serialized = serde_json::to_value(config).expect("legacy config should serialize");
+        assert_eq!(
+            serialized["input"],
+            serde_json::json!({
+                "kind": "path",
+                "path": "sample.wav"
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(SelectedMediaInput::new(1))
+                .expect("additive selection should serialize separately"),
+            serde_json::json!({
+                "audioTrack": 1
+            })
+        );
+    }
+}

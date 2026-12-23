@@ -13,8 +13,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::LegacyPytorchError;
-
 const MAGIC_NUMBER: i128 = 119_547_037_146_038_801_333_356;
 const PROTOCOL_VERSION: i128 = 1001;
 const MAX_PICKLE_BYTES: usize = 2 * 1024 * 1024;
@@ -24,6 +22,69 @@ const MAX_COLLECTION_ENTRIES: usize = 4_096;
 const MAX_STRING_BYTES: usize = 1_024;
 const MAX_OBJECT_ALLOCATION_BYTES: usize = 64 * 1024 * 1024;
 const MAX_RAW_STORAGE_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Typed rejection reasons from the restricted legacy PyTorch weight reader.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum LegacyPytorchError {
+    #[error("legacy PyTorch weights I/O failed: {detail}")]
+    Io { detail: String },
+    #[error("legacy PyTorch weights have an invalid serialization magic number")]
+    InvalidMagic,
+    #[error("unsupported legacy PyTorch serialization protocol {value}")]
+    UnsupportedSerializationProtocol { value: i128 },
+    #[error("unsupported pickle protocol {version}")]
+    UnsupportedPickleProtocol { version: u8 },
+    #[error("unsupported pickle opcode 0x{opcode:02x} at byte {offset}")]
+    UnsupportedOpcode { offset: u64, opcode: u8 },
+    #[error("unsupported pickle global `{module}.{name}`")]
+    UnsupportedGlobal { module: String, name: String },
+    #[error("malformed pickle at byte {offset}: {detail}")]
+    MalformedPickle { offset: u64, detail: String },
+    #[error("legacy PyTorch system metadata is unsupported")]
+    InvalidSystemInfo,
+    #[error("legacy PyTorch object is not a tensor-only state dictionary")]
+    InvalidStateDict,
+    #[error("legacy PyTorch state-dict metadata is unsupported")]
+    InvalidMetadata,
+    #[error("invalid Marian parameter name `{name}`")]
+    InvalidParameterName { name: String },
+    #[error("duplicate Marian parameter `{name}`")]
+    DuplicateParameter { name: String },
+    #[error("parameter `{parameter}` is not a supported dense tensor")]
+    InvalidTensor { parameter: String },
+    #[error("parameter `{parameter}` uses an unsupported dtype or storage")]
+    UnsupportedDType { parameter: String },
+    #[error("parameter `{parameter}` uses an unsupported tensor layout")]
+    UnsupportedLayout { parameter: String },
+    #[error("invalid legacy PyTorch storage key `{key}`")]
+    InvalidStorageKey { key: String },
+    #[error("legacy PyTorch storage-key list is invalid")]
+    InvalidStorageList,
+    #[error("duplicate legacy PyTorch storage `{key}`")]
+    DuplicateStorage { key: String },
+    #[error("legacy PyTorch storage `{key}` is missing or unreferenced")]
+    MissingStorage { key: String },
+    #[error("legacy PyTorch storage `{key}` has an invalid size")]
+    InvalidStorageSize { key: String },
+    #[error("legacy PyTorch storage `{key}` is truncated")]
+    TruncatedStorage { key: String },
+    #[error("parameter `{parameter}` exceeds its legacy PyTorch storage bounds")]
+    StorageBounds { parameter: String },
+    #[error("required Marian weight `{name}` is missing")]
+    MissingMarianWeight { name: String },
+    #[error("unsupported Marian weight `{name}`")]
+    UnexpectedMarianWeight { name: String },
+    #[error("Marian weight `{name}` has shape {actual:?}, expected {expected:?}")]
+    ShapeMismatch {
+        name: String,
+        expected: Vec<usize>,
+        actual: Vec<usize>,
+    },
+    #[error("legacy PyTorch weights contain trailing data")]
+    TrailingData,
+    #[error("legacy PyTorch raw storages exceed the supported one-GiB limit")]
+    StorageLimitExceeded,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Object {

@@ -10,6 +10,8 @@ thread_local! {
 
 mod execution;
 mod multi_input;
+mod native_pipeline;
+mod pipeline_observer;
 mod progress;
 mod session;
 
@@ -21,14 +23,16 @@ use crate::config::{
 use crate::config_mapping::{
     build_transcription_request,
     build_transcription_request_from_resolved_config_with_selected_media,
-    run_native_with_selected_vad_and_progress, validate_pre_resolution_support,
-    validate_request_config, validate_selected_media_source,
+    validate_pre_resolution_support, validate_request_config,
 };
+use crate::native_media::validate_selected_media_source;
 use crate::output::write_outputs_with_options;
 use crate::report::{
     append_automatic_workflow_selection_diagnostics, append_native_alignment_diagnostics,
     append_native_diarization_diagnostics,
 };
+
+use native_pipeline::run_native_with_selected_vad_and_progress;
 
 pub(crate) use execution::{run_with_phase_observer, run_with_progress_observer};
 pub use multi_input::{
@@ -591,5 +595,423 @@ pub(crate) fn progress_input_path(config: &NativeWhisperxConfig) -> std::path::P
             .as_ref()
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| std::path::PathBuf::from("<samples>")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[cfg(feature = "media-decode")]
+    use crate::config::ConfigSelection;
+    use crate::config::{
+        AlignmentConfig, AsrConfig, DiarizationConfig, InputSource, OutputConfig,
+        TranslationConfig, VadConfig,
+    };
+    #[cfg(feature = "media-decode")]
+    use crate::config::{SelectedMediaErrorReason, SelectedMediaType};
+    #[cfg(feature = "media-decode")]
+    use crate::test_support::write_video_only_media;
+    #[cfg(feature = "media-decode")]
+    use crate::test_support::{
+        assert_selected_media_test_runtime, write_two_spoken_audio_track_media,
+    };
+    use crate::test_support::{CancellingProgressObserver, RecordingProgressObserver};
+    use audio_analysis_transcription::TranscriptionPipelineResponse;
+    use media_core::TranscriptionContract;
+    #[cfg(all(feature = "media-decode", feature = "pyannote-vad"))]
+    use std::fs;
+    use std::path::PathBuf;
+
+    #[test]
+    fn external_whisperx_rejects_selected_media_before_decode_or_feature_checks() {
+        let error = run_selected_media(
+            NativeWhisperxConfig {
+                input: InputSource::Path {
+                    path: PathBuf::from("missing.mkv"),
+                },
+                asr: AsrConfig {
+                    provider: AsrProvider::ExternalWhisperX,
+                    ..AsrConfig::default()
+                },
+                translation: TranslationConfig::default(),
+                vad: VadConfig::default(),
+                alignment: AlignmentConfig::default(),
+                diarization: DiarizationConfig::default(),
+                output: OutputConfig::default(),
+            },
+            SelectedMediaInput::new(1),
+        )
+        .expect_err("selected media must remain native-only");
+
+        assert!(matches!(
+            &error,
+            SelectedMediaError::Workflow(NativeWhisperxError::InvalidConfig(_))
+        ));
+        let message = error.to_string();
+        assert!(message.contains("Python WhisperX product provider is retired"));
+        assert!(!message.contains("feature is disabled"));
+        assert!(!message.contains("decode"));
+    }
+
+    #[cfg(feature = "media-decode")]
+    #[test]
+    fn invalid_audio_track_reports_available_streams_before_provider_work(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        assert_selected_media_test_runtime();
+        let temp = tempfile::tempdir()?;
+        let input = temp.path().join("two-spoken-audio-tracks.mkv");
+        write_two_spoken_audio_track_media(&input)?;
+        let mut progress = RecordingProgressObserver::default();
+        let provider_marker = temp.path().join("provider-setup.marker");
+        crate::workflow::set_provider_setup_marker(provider_marker.clone());
+
+        let error = crate::run_selected_media_with_observer(
+            NativeWhisperxConfig {
+                input: InputSource::Path { path: input },
+                asr: AsrConfig {
+                    model_cache_only: true,
+                    model_dir: Some(temp.path().join("automatic-model-resolution")),
+                    ..AsrConfig::default()
+                },
+                translation: TranslationConfig::default(),
+                vad: VadConfig {
+                    selection: ConfigSelection::Automatic,
+                    ..VadConfig::default()
+                },
+                alignment: AlignmentConfig::default(),
+                diarization: DiarizationConfig {
+                    enabled: true,
+                    model_selection: ConfigSelection::Automatic,
+                    ..DiarizationConfig::default()
+                },
+                output: OutputConfig::default(),
+            },
+            SelectedMediaInput::new(2),
+            &mut progress,
+        )
+        .expect_err("out-of-range audio track should fail before provider work");
+        crate::workflow::clear_provider_setup_marker();
+
+        let SelectedMediaError::StreamSelection {
+            audio_track,
+            reason,
+            available_streams,
+            ..
+        } = &error
+        else {
+            panic!("expected typed selected-media stream-selection error");
+        };
+        assert_eq!(*audio_track, 2);
+        assert_eq!(*reason, SelectedMediaErrorReason::OutOfRange);
+        assert_eq!(available_streams.streams.len(), 3);
+        assert_eq!(
+            available_streams
+                .streams
+                .iter()
+                .filter(|stream| stream.audio_stream_ordinal.is_some())
+                .count(),
+            2
+        );
+        let message = error.to_string();
+        assert!(message.contains("invalid zero-based audio track 2"));
+        assert!(message.contains("OutOfRange"));
+        assert!(message.contains("available streams:"));
+        assert!(message.contains("type=Video"));
+        assert!(message.contains("audio-track=0"));
+        assert!(message.contains("audio-track=1"));
+        assert!(message.contains("before model loading"));
+        assert!(!provider_marker.exists());
+        assert!(!progress.events.iter().any(|event| matches!(
+            event,
+            TranscriptionProgressEvent::ModelResolutionStart { .. }
+                | TranscriptionProgressEvent::ModelLoadStart { .. }
+        )));
+        Ok(())
+    }
+
+    #[cfg(feature = "media-decode")]
+    #[test]
+    fn selected_audio_ordinal_rejects_video_only_inventory_as_no_audio_streams(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        assert_selected_media_test_runtime();
+        let temp = tempfile::tempdir()?;
+        let input = temp.path().join("video-only.mkv");
+        write_video_only_media(&input)?;
+        let mut observer = NoopTranscriptionProgressObserver;
+        let cancellation = CancellationHandle::new();
+
+        let error = run_selected_media_with_control(
+            NativeWhisperxConfig {
+                input: InputSource::Path {
+                    path: input.clone(),
+                },
+                asr: AsrConfig::default(),
+                translation: TranslationConfig::default(),
+                vad: VadConfig::default(),
+                alignment: AlignmentConfig::default(),
+                diarization: DiarizationConfig::default(),
+                output: OutputConfig::default(),
+            },
+            SelectedMediaInput::new(0),
+            &mut observer,
+            &cancellation,
+        )
+        .expect_err("audio ordinal zero must not select global video stream zero");
+
+        let SelectedMediaError::StreamSelection {
+            path,
+            audio_track,
+            reason,
+            available_streams,
+            ..
+        } = error
+        else {
+            panic!("expected typed selected-media stream-selection error");
+        };
+        assert_eq!(path, input);
+        assert_eq!(audio_track, 0);
+        assert_eq!(reason, SelectedMediaErrorReason::NoAudioStreams);
+        assert_eq!(available_streams.streams.len(), 1);
+        assert_eq!(
+            available_streams.streams[0].media_type,
+            SelectedMediaType::Video
+        );
+        assert_eq!(available_streams.streams[0].index, 0);
+        assert_eq!(available_streams.streams[0].audio_stream_ordinal, None);
+        Ok(())
+    }
+
+    #[cfg(feature = "media-decode")]
+    #[test]
+    fn reusable_multi_input_validates_selected_media_before_provider_setup(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        assert_selected_media_test_runtime();
+        let temp = tempfile::tempdir()?;
+        let input = temp.path().join("two-spoken-audio-tracks.mkv");
+        write_two_spoken_audio_track_media(&input)?;
+        let provider_marker = temp.path().join("reusable-provider-setup.marker");
+        crate::workflow::set_provider_setup_marker(provider_marker.clone());
+        let mut observer = NoopTranscriptionProgressObserver;
+        let cancellation = CancellationHandle::new();
+        let config = || NativeWhisperxConfig {
+            input: InputSource::Path {
+                path: input.clone(),
+            },
+            asr: AsrConfig::default(),
+            translation: TranslationConfig::default(),
+            vad: VadConfig::default(),
+            alignment: AlignmentConfig::default(),
+            diarization: DiarizationConfig::default(),
+            output: OutputConfig::default(),
+        };
+
+        let error = run_many_selected_media_with_control(
+            vec![config(), config()],
+            SelectedMediaInput::new(2),
+            &mut observer,
+            &cancellation,
+        )
+        .expect_err("reusable multi-input control must validate selected media first");
+        crate::workflow::clear_provider_setup_marker();
+
+        assert!(matches!(
+            &error,
+            SelectedMediaError::StreamSelection {
+                audio_track: 2,
+                reason: SelectedMediaErrorReason::OutOfRange,
+                ..
+            }
+        ));
+        let message = error.to_string();
+        assert!(message.contains("invalid zero-based audio track 2"));
+        assert!(message.contains("available streams:"));
+        assert!(!provider_marker.exists());
+        Ok(())
+    }
+
+    #[cfg(all(feature = "media-decode", feature = "pyannote-vad"))]
+    #[test]
+    fn custom_vad_validates_selected_media_before_provider_setup(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        assert_selected_media_test_runtime();
+        let temp = tempfile::tempdir()?;
+        let input = temp.path().join("two-spoken-audio-tracks.mkv");
+        write_two_spoken_audio_track_media(&input)?;
+        let model = temp.path().join("segmentation.onnx");
+        fs::write(
+            &model,
+            b"provider construction must not read this marker model",
+        )?;
+        let provider_marker = temp.path().join("custom-vad-provider-setup.marker");
+        crate::workflow::set_provider_setup_marker(provider_marker.clone());
+
+        let error = run_selected_media(
+            NativeWhisperxConfig {
+                input: InputSource::Path { path: input },
+                asr: AsrConfig::default(),
+                translation: TranslationConfig::default(),
+                vad: VadConfig {
+                    method: VadMethod::Pyannote,
+                    selection: ConfigSelection::Explicit,
+                    model_bundle: Some(model),
+                    ..VadConfig::default()
+                },
+                alignment: AlignmentConfig::default(),
+                diarization: DiarizationConfig::default(),
+                output: OutputConfig::default(),
+            },
+            SelectedMediaInput::new(2),
+        )
+        .expect_err("custom VAD route must validate selected media first")
+        .to_string();
+        crate::workflow::clear_provider_setup_marker();
+
+        assert!(error.contains("invalid zero-based audio track 2"));
+        assert!(error.contains("available streams:"));
+        assert!(!provider_marker.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn cancellation_at_output_start_prevents_output_writing() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let response = TranscriptionPipelineResponse {
+            accepted: true,
+            operation: "audio.transcription.transcribe".to_string(),
+            provider: "offline-test".to_string(),
+            model_id: "offline-test".to_string(),
+            transcript: TranscriptionContract::new(Vec::new()),
+            vad_segments: Vec::new(),
+            alignment: None,
+            diarization: None,
+            artifacts: Vec::new(),
+            diagnostics: Vec::new(),
+        };
+        let cancellation = CancellationHandle::new();
+        let mut progress = CancellingProgressObserver {
+            cancellation: cancellation.clone(),
+            cancel_at: TranscriptionProgressTask::Output,
+            after_task: false,
+            events: Vec::new(),
+        };
+        let mut task_tracker = crate::workflow::ProgressTaskTracker::default();
+
+        crate::workflow::write_outputs_with_control(
+            &response,
+            &OutputConfig {
+                output_dir: Some(temp.path().to_path_buf()),
+                basename: Some("cancelled".to_string()),
+                ..OutputConfig::default()
+            },
+            false,
+            0,
+            &mut progress,
+            &cancellation,
+            &mut task_tracker,
+        )
+        .expect_err("cancellation should win before output writing");
+
+        assert_eq!(
+            task_tracker.current(),
+            Some(TranscriptionProgressTask::Output)
+        );
+        assert_eq!(
+            std::fs::read_dir(temp.path()).expect("output dir").count(),
+            0
+        );
+        assert!(!progress.events.iter().any(|event| matches!(
+            event,
+            TranscriptionProgressEvent::TaskEnd {
+                task: TranscriptionProgressTask::Output,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn run_with_observer_reports_failure_before_returning_error() {
+        let mut progress = RecordingProgressObserver::default();
+        let error = crate::workflow::run_with_observer(
+            NativeWhisperxConfig {
+                input: InputSource::Path {
+                    path: PathBuf::from("broken.wav"),
+                },
+                asr: AsrConfig::default(),
+                translation: TranslationConfig::default(),
+                vad: VadConfig::default(),
+                alignment: AlignmentConfig::default(),
+                diarization: DiarizationConfig::default(),
+                output: OutputConfig {
+                    formats: Vec::new(),
+                    ..OutputConfig::default()
+                },
+            },
+            &mut progress,
+        )
+        .expect_err("invalid output config should fail")
+        .to_string();
+
+        assert!(error.contains("at least one output format is required"));
+        assert!(progress.events.iter().any(|event| matches!(
+            event,
+            TranscriptionProgressEvent::Failure {
+                file_index: 0,
+                input,
+                task: None,
+                message,
+                ..
+            } if input == &PathBuf::from("broken.wav")
+                && message.contains("at least one output format is required")
+        )));
+    }
+
+    #[test]
+    fn run_one_with_observer_preserves_multi_input_file_index_on_failure() {
+        let mut progress = RecordingProgressObserver::default();
+        let cancellation = CancellationHandle::new();
+        let error = crate::workflow::run_one_with_observer(
+            NativeWhisperxConfig {
+                input: InputSource::Path {
+                    path: PathBuf::from("second.wav"),
+                },
+                asr: AsrConfig::default(),
+                translation: TranslationConfig::default(),
+                vad: VadConfig::default(),
+                alignment: AlignmentConfig::default(),
+                diarization: DiarizationConfig::default(),
+                output: OutputConfig {
+                    formats: Vec::new(),
+                    ..OutputConfig::default()
+                },
+            },
+            1,
+            3,
+            &mut progress,
+            false,
+            &cancellation,
+        )
+        .expect_err("invalid output config should fail")
+        .to_string();
+
+        assert!(error.contains("at least one output format is required"));
+        assert!(progress.events.iter().any(|event| matches!(
+            event,
+            TranscriptionProgressEvent::FileStart {
+                file_index: 1,
+                total_files: 3,
+                input,
+            } if input == &PathBuf::from("second.wav")
+        )));
+        assert!(progress.events.iter().any(|event| matches!(
+            event,
+            TranscriptionProgressEvent::Failure {
+                file_index: 1,
+                input,
+                task: None,
+                message,
+                ..
+            } if input == &PathBuf::from("second.wav")
+                && message.contains("at least one output format is required")
+        )));
     }
 }
