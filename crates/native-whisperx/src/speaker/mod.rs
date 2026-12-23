@@ -16,16 +16,19 @@ use media_core::TranscriptionContract;
 #[cfg(feature = "diarization")]
 use crate::config::is_pyannote_diarization_model;
 use crate::config::{
-    NativeWhisperxConfig, NativeWhisperxError, OutputConfig, SpeakerCorrectionReport,
-    SpeakerCorrectionRequest,
+    NativeWhisperxConfig, NativeWhisperxError, OutputConfig, SelectedMediaInput,
+    SpeakerCorrectionReport, SpeakerCorrectionRequest,
 };
 use crate::config_mapping::map_input_source;
+#[cfg(feature = "diarization")]
+use crate::config_mapping::map_input_source_with_selected_media;
 use crate::output::write_outputs;
 
 #[cfg(feature = "diarization")]
 pub(crate) fn save_draft_speakers_from_response(
     response: &mut TranscriptionPipelineResponse,
     config: &NativeWhisperxConfig,
+    selected_media: Option<SelectedMediaInput>,
 ) -> Result<(), NativeWhisperxError> {
     if config.asr.provider != crate::config::AsrProvider::Native || !config.diarization.enabled {
         return Ok(());
@@ -80,13 +83,15 @@ pub(crate) fn save_draft_speakers_from_response(
         return Ok(());
     }
 
-    if let (Some(expected), Some(actual)) = (
-        library.embedding_model(),
+    let draft_model = if is_pyannote {
         pyannote_embeddings
             .as_ref()
             .and_then(|embeddings| embeddings.values().next())
-            .map(SpeakerEmbedding::model),
-    ) {
+            .map(|embedding| embedding.model().clone())
+    } else {
+        Some(SpectralSpeakerEmbedder::default().model_info())
+    };
+    if let (Some(expected), Some(actual)) = (library.embedding_model(), &draft_model) {
         if expected != actual {
             response
                 .diagnostics
@@ -114,8 +119,11 @@ pub(crate) fn save_draft_speakers_from_response(
         None
     } else {
         Some(
-            LoadedAudio::mono_16khz_from_source(&map_input_source(&config.input))
-                .map_err(|error| NativeWhisperxError::Transcription(error.to_string()))?,
+            LoadedAudio::mono_16khz_from_source(&map_input_source_with_selected_media(
+                &config.input,
+                selected_media,
+            ))
+            .map_err(|error| NativeWhisperxError::Transcription(error.to_string()))?,
         )
     };
     let mut saved = 0usize;
@@ -210,6 +218,7 @@ fn clear_internal_speaker_embeddings(
 pub(crate) fn save_draft_speakers_from_response(
     _response: &mut TranscriptionPipelineResponse,
     _config: &NativeWhisperxConfig,
+    _selected_media: Option<SelectedMediaInput>,
 ) -> Result<(), NativeWhisperxError> {
     Ok(())
 }

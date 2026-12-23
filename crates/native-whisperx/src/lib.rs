@@ -1579,6 +1579,238 @@ mod tests {
         Ok(())
     }
 
+    /// Diarizes with a library and without one.
+    #[cfg(feature = "diarization")]
+    fn diarize_with_and_without_library(
+        audio: &LoadedAudio,
+        words: Vec<(&str, f64, f64)>,
+        library: SpeakerLibrary,
+    ) -> std::result::Result<[SpeakerDiarizationResponse; 2], Box<dyn std::error::Error>> {
+        let transcript = timed_transcript(words)?;
+        let options = DiarizationOptions {
+            enabled: true,
+            speaker: SpeakerDiarizationOptions {
+                model_id: "native-spectral-speaker-baseline".to_string(),
+                ..SpeakerDiarizationOptions::default()
+            },
+        };
+        let path = PathBuf::from("library.json");
+        let diarize = |speaker_library| {
+            ConfiguredNativeDiarizationProvider { speaker_library }.diarize(
+                audio.clone(),
+                &transcript,
+                &options,
+            )
+        };
+        Ok([
+            diarize(RuntimeSpeakerLibraryStatus::Loaded(RuntimeSpeakerLibrary {
+                path: path.clone(),
+                profile_count: library.len(),
+                filtered_draft_profiles: 0,
+                use_draft_profiles: true,
+                library,
+            }))?,
+            diarize(RuntimeSpeakerLibraryStatus::Missing(path))?,
+        ])
+    }
+
+    #[cfg(feature = "diarization")]
+    #[test]
+    fn library_without_a_match_does_not_change_diarization(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let audio = two_speaker_loaded_audio();
+        let mut stranger = audio.clone();
+        sine_into(&mut stranger.samples, stranger.sample_rate, 0.0, 6_000.0);
+        let library = speaker_library_matching_first_span(&stranger)?;
+
+        // Adjacent words, most of them shorter than 0.2 s.
+        let [with_library, without_library] = diarize_with_and_without_library(
+            &audio,
+            vec![
+                ("so", 0.20, 0.30),
+                ("it", 0.32, 0.40),
+                ("is", 0.42, 0.50),
+                ("yes", 1.00, 1.12),
+                ("indeed", 1.14, 1.40),
+            ],
+            library,
+        )?;
+
+        assert_eq!(without_library.segments.len(), 2);
+        assert_eq!(with_library.segments, without_library.segments);
+        Ok(())
+    }
+
+    #[cfg(feature = "diarization")]
+    #[test]
+    fn library_from_another_embedding_model_is_skipped(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let [with_library, without_library] = diarize_with_and_without_library(
+            &two_speaker_loaded_audio(),
+            vec![("hello", 0.20, 0.50), ("world", 1.00, 1.40)],
+            other_model_library()?,
+        )?;
+
+        assert_eq!(with_library.segments, without_library.segments);
+        assert!(with_library.diagnostics.contains(
+            &"speakerLibraryIdentification=skipped-embedding-model-mismatch".to_string()
+        ));
+        Ok(())
+    }
+
+    #[cfg(feature = "diarization")]
+    #[test]
+    fn drafts_are_skipped_for_a_library_from_another_embedding_model(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let audio = two_speaker_loaded_audio();
+        let library_path = speaker_library_path(temp.path());
+        other_model_library()?.save(&library_path)?;
+        let before = fs::read(&library_path)?;
+
+        let response = save_drafts(
+            InputSource::Samples {
+                samples: audio.samples,
+                sample_rate: audio.sample_rate,
+                channels: 1,
+                source: None,
+            },
+            None,
+            temp.path(),
+        )?;
+
+        assert!(response
+            .diagnostics
+            .contains(&"speakerLibraryDraftProfilesSkipped=embedding-model-mismatch".to_string()));
+        assert_eq!(fs::read(&library_path)?, before);
+        Ok(())
+    }
+
+    #[cfg(all(feature = "diarization", feature = "media-decode"))]
+    #[test]
+    fn drafts_are_enrolled_from_the_selected_audio_track(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        assert_selected_media_test_runtime();
+        let temp = tempfile::tempdir()?;
+        let input = temp.path().join("two-spoken-audio-tracks.mkv");
+        write_two_spoken_audio_track_media(&input)?;
+
+        for track in [0, 1] {
+            let directory = temp.path().join(format!("speakers-{track}"));
+            save_drafts(
+                InputSource::Path {
+                    path: input.clone(),
+                },
+                Some(SelectedMediaInput::new(track)),
+                &directory,
+            )?;
+            let library = SpeakerLibrary::from_json_str(&fs::read_to_string(
+                speaker_library_path(&directory),
+            )?)?;
+            let enrolled = library.profiles().next().expect("draft").embeddings()[0].clone();
+
+            let audio = LoadedAudio::mono_16khz_from_source(
+                &audio_analysis_transcription::TranscriptionSource::Media {
+                    path: input.clone(),
+                    audio_stream: track,
+                },
+            )?;
+            let expected = audio_analysis_speakers::SpeakerEmbeddingExtractor::embed_speaker(
+                &mut SpectralSpeakerEmbedder::default(),
+                &SpeakerAudio::mono(&audio.samples[3_200..8_000], audio.sample_rate)?,
+            )?;
+            assert_eq!(enrolled, expected, "track {track}");
+        }
+        Ok(())
+    }
+
+    /// Saves the draft for one anonymous speaker heard from 0.2 to 0.5 s.
+    #[cfg(feature = "diarization")]
+    fn save_drafts(
+        input: InputSource,
+        selected_media: Option<SelectedMediaInput>,
+        speaker_directory: &Path,
+    ) -> std::result::Result<
+        audio_analysis_transcription::TranscriptionPipelineResponse,
+        Box<dyn std::error::Error>,
+    > {
+        let mut response = serde_json::from_value(serde_json::json!({
+            "accepted": true,
+            "operation": "transcribe",
+            "provider": "native",
+            "modelId": "fixture",
+            "transcript": timed_transcript(vec![("hello", 0.2, 0.5)])?,
+            "vadSegments": [],
+            "alignment": null,
+            "diarization": null,
+            "artifacts": [],
+            "diagnostics": []
+        }))
+        .map(
+            |mut response: audio_analysis_transcription::TranscriptionPipelineResponse| {
+                response.diarization = Some(SpeakerDiarizationResponse {
+                    accepted: true,
+                    operation: "audio.speakers.diarize".to_string(),
+                    model_id: "native-spectral-speaker-baseline".to_string(),
+                    runtime: audio_analysis_speakers::AudioRuntime::Heuristic,
+                    segments: vec![audio_analysis_speakers::SpeakerSegmentPrediction {
+                        speaker: "speaker_0".to_string(),
+                        start_seconds: 0.2,
+                        end_seconds: 0.5,
+                        score: Some(1.0),
+                    }],
+                    speaker_embeddings: None,
+                    diagnostics: Vec::new(),
+                });
+                response
+            },
+        )?;
+        crate::save_draft_speakers_from_response(
+            &mut response,
+            &NativeWhisperxConfig {
+                input,
+                asr: AsrConfig::default(),
+                translation: TranslationConfig::default(),
+                vad: VadConfig::default(),
+                alignment: AlignmentConfig::default(),
+                diarization: DiarizationConfig {
+                    enabled: true,
+                    model_id: "native-spectral-speaker-baseline".to_string(),
+                    save_draft_speakers: true,
+                    speaker_directory: SpeakerDirectorySelection {
+                        explicit_path: Some(speaker_directory.to_path_buf()),
+                        ..SpeakerDirectorySelection::default()
+                    },
+                    ..DiarizationConfig::default()
+                },
+                output: OutputConfig::default(),
+            },
+            selected_media,
+        )?;
+        Ok(response)
+    }
+
+    #[cfg(feature = "diarization")]
+    fn other_model_library() -> std::result::Result<SpeakerLibrary, Box<dyn std::error::Error>> {
+        use audio_analysis_speakers::{
+            SpeakerEmbedding, SpeakerEmbeddingModel, SpeakerEmbeddingModelFamily, SpeakerId,
+            SpeakerLabel, SpeakerProfile,
+        };
+
+        let model = SpeakerEmbeddingModel::new(
+            SpeakerEmbeddingModelFamily::Pyannote,
+            "pyannote/speaker-diarization-community-1",
+            "community-1",
+            2,
+        )?;
+        let mut library = SpeakerLibrary::new();
+        library.add_profile(
+            SpeakerProfile::new(SpeakerId::new("alice")?, SpeakerLabel::new("Alice")?)
+                .with_embedding(SpeakerEmbedding::new(vec![1.0, 0.0], model, 16_000)?)?,
+        )?;
+        Ok(library)
+    }
+
     #[cfg(feature = "diarization")]
     #[test]
     fn runtime_speaker_library_can_be_disabled_explicitly() {
