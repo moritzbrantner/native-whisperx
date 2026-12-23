@@ -188,6 +188,7 @@ fn live_window_processor(
         model_dir: args.model_dir.clone(),
         model_cache_only: args.model_cache_only,
         language: args.language.clone(),
+        models: native_whisperx::TranscriptionSession::new(),
     }))
 }
 
@@ -276,6 +277,7 @@ struct NativeLiveAsrWindowProcessor {
     model_dir: Option<PathBuf>,
     model_cache_only: bool,
     language: Option<String>,
+    models: native_whisperx::TranscriptionSession,
 }
 
 impl LivePcmWindowProcessor for NativeLiveAsrWindowProcessor {
@@ -284,8 +286,10 @@ impl LivePcmWindowProcessor for NativeLiveAsrWindowProcessor {
         window: LivePcmWindow,
         progress: &mut dyn LiveTranscriptionProgressObserver,
     ) -> Result<Vec<LiveTranscriptEvent>, LiveWindowProcessingError> {
+        let config = live_asr_config(self, &window);
         let transcript = run_live_asr_window_with_observer(
-            live_asr_config(self, &window),
+            &mut self.models,
+            config,
             &self.session_id,
             window.window_index,
             progress,
