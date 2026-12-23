@@ -39,8 +39,7 @@ use crate::transcript_contract::{translated_segment, TranscriptionContractExt};
 use crate::workflow::NativeProgressContext;
 #[cfg(feature = "translation")]
 use crate::workflow::{
-    run_with_phase_observer, run_with_progress_observer, TranscriptionProgressEvent,
-    TranscriptionProgressTask,
+    run_with_progress_observer, TranscriptionProgressEvent, TranscriptionProgressTask,
 };
 
 pub fn import_whisperx_json(
@@ -51,36 +50,17 @@ pub fn import_whisperx_json(
 }
 
 #[cfg(feature = "translation")]
-#[allow(dead_code)]
 pub(crate) fn run_native_with_translation(
     request: TranscriptionPipelineRequest,
     config: &NativeWhisperxConfig,
+    progress: NativeProgressContext<'_>,
 ) -> Result<TranscriptionPipelineResponse, NativeWhisperxError> {
-    run_native_with_translation_with_progress(request, config, None)
-}
-
-#[cfg(feature = "translation")]
-pub(crate) fn run_native_with_translation_with_progress(
-    request: TranscriptionPipelineRequest,
-    config: &NativeWhisperxConfig,
-    progress: Option<NativeProgressContext<'_>>,
-) -> Result<TranscriptionPipelineResponse, NativeWhisperxError> {
-    let Some(progress) = progress else {
-        let mut response = run_with_phase_observer(request, config)?;
-        let translation_started = Instant::now();
-        let mut translator = MarianSegmentTranslator::from_config(config)?;
-        translate_response_segments(&mut response, config, &mut translator)?;
-        response.diagnostics.push(format!(
-            "phaseTranslationSeconds={:.6}",
-            translation_started.elapsed().as_secs_f64()
-        ));
-        return Ok(response);
-    };
-
-    let file_index = progress.file_index;
-    let observer = progress.observer;
-    let task_tracker = progress.task_tracker;
-    let cancellation = progress.cancellation;
+    let NativeProgressContext {
+        observer,
+        file_index,
+        task_tracker,
+        cancellation,
+    } = progress;
     let mut response = run_with_progress_observer(
         request,
         config,
@@ -188,37 +168,11 @@ fn translation_progress_leg(
     Some((source, target, TranslationPlanProvenance::Direct))
 }
 
-#[cfg(feature = "translation")]
-#[allow(dead_code)]
-fn run_native_with_translation_without_progress(
-    request: TranscriptionPipelineRequest,
-    config: &NativeWhisperxConfig,
-) -> Result<TranscriptionPipelineResponse, NativeWhisperxError> {
-    let mut response = run_with_phase_observer(request, config)?;
-    let translation_started = Instant::now();
-    let mut translator = MarianSegmentTranslator::from_config(config)?;
-    translate_response_segments(&mut response, config, &mut translator)?;
-    response.diagnostics.push(format!(
-        "phaseTranslationSeconds={:.6}",
-        translation_started.elapsed().as_secs_f64()
-    ));
-    Ok(response)
-}
-
 #[cfg(not(feature = "translation"))]
-#[allow(dead_code)]
 pub(crate) fn run_native_with_translation(
     request: TranscriptionPipelineRequest,
     config: &NativeWhisperxConfig,
-) -> Result<TranscriptionPipelineResponse, NativeWhisperxError> {
-    run_native_with_translation_with_progress(request, config, None)
-}
-
-#[cfg(not(feature = "translation"))]
-pub(crate) fn run_native_with_translation_with_progress(
-    request: TranscriptionPipelineRequest,
-    config: &NativeWhisperxConfig,
-    progress: Option<NativeProgressContext<'_>>,
+    progress: NativeProgressContext<'_>,
 ) -> Result<TranscriptionPipelineResponse, NativeWhisperxError> {
     let _ = (request, config, progress);
     Err(NativeWhisperxError::InvalidConfig(

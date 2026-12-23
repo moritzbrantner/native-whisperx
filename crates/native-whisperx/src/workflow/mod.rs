@@ -18,7 +18,6 @@ mod session;
 use crate::config::{
     resolve_automatic_workflow_selection, AsrProvider, NativeWhisperxConfig, NativeWhisperxError,
     NativeWhisperxReport, NativeWorkflowSelectionReport, SelectedMediaError, SelectedMediaInput,
-    VadMethod,
 };
 use crate::config_mapping::{
     build_transcription_request,
@@ -32,9 +31,7 @@ use crate::report::{
     append_native_diarization_diagnostics,
 };
 
-use native_pipeline::run_native_with_selected_vad_and_progress;
-
-pub(crate) use execution::{run_with_phase_observer, run_with_progress_observer};
+pub(crate) use execution::run_with_progress_observer;
 pub use multi_input::{
     run_many, run_many_selected_media, run_many_selected_media_with_control,
     run_many_selected_media_with_observer, run_many_with_control, run_many_with_observer,
@@ -75,7 +72,7 @@ pub fn run_live_asr_window(
 ) -> Result<crate::TranscriptionContract, NativeWhisperxError> {
     validate_live_asr_window_config(&config)?;
     let request = build_transcription_request(&config)?;
-    run_with_phase_observer(request, &config).map(|response| response.transcript)
+    run_with_progress_observer(request, &config, None).map(|response| response.transcript)
 }
 
 /// Runs one bounded native ASR Near-Live Window with operational progress.
@@ -410,59 +407,22 @@ pub(crate) fn run_one_with_control_selected(
         )?;
         ensure_active(cancellation)?;
         mark_provider_setup();
+        let progress = NativeProgressContext {
+            observer,
+            file_index,
+            task_tracker: &mut task_tracker,
+            cancellation,
+        };
         let mut response = if let Some(session) =
             session.filter(|_| TranscriptionSession::handles(&resolved_config, &request))
         {
-            session.execute(
-                request,
-                &resolved_config,
-                Some(NativeProgressContext {
-                    observer,
-                    file_index,
-                    task_tracker: &mut task_tracker,
-                    cancellation,
-                }),
-            )?
+            session.execute(request, &resolved_config, Some(progress))?
         } else if resolved_config.asr.provider == AsrProvider::Native
             && resolved_config.translation.enabled
         {
-            crate::run_native_with_translation_with_progress(
-                request,
-                &resolved_config,
-                Some(NativeProgressContext {
-                    observer,
-                    file_index,
-                    task_tracker: &mut task_tracker,
-                    cancellation,
-                }),
-            )?
-        } else if resolved_config.asr.provider == AsrProvider::Native
-            && matches!(
-                resolved_config.vad.method,
-                VadMethod::Silero | VadMethod::Pyannote
-            )
-        {
-            run_native_with_selected_vad_and_progress(
-                request,
-                &resolved_config,
-                Some(NativeProgressContext {
-                    observer,
-                    file_index,
-                    task_tracker: &mut task_tracker,
-                    cancellation,
-                }),
-            )?
+            crate::run_native_with_translation(request, &resolved_config, progress)?
         } else {
-            run_with_progress_observer(
-                request,
-                &resolved_config,
-                Some(NativeProgressContext {
-                    observer,
-                    file_index,
-                    task_tracker: &mut task_tracker,
-                    cancellation,
-                }),
-            )?
+            run_with_progress_observer(request, &resolved_config, Some(progress))?
         };
         append_automatic_workflow_selection_diagnostics(&mut response, &selection);
         append_native_alignment_diagnostics(&mut response, &resolved_config);
@@ -603,6 +563,8 @@ mod tests {
     use super::*;
     #[cfg(feature = "media-decode")]
     use crate::config::ConfigSelection;
+    #[cfg(all(feature = "media-decode", feature = "pyannote-vad"))]
+    use crate::config::VadMethod;
     use crate::config::{
         AlignmentConfig, AsrConfig, DiarizationConfig, InputSource, OutputConfig,
         TranslationConfig, VadConfig,

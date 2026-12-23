@@ -1,8 +1,83 @@
 //! Command arguments for the Python WhisperX parity oracle.
 
-use crate::config::{NativeWhisperxConfig, SegmentResolution, VadMethod};
+use audio_analysis_transcription::{WhisperXCommandOptions, WhisperXDevice};
 
-pub(crate) fn external_whisperx_extra_args(config: &NativeWhisperxConfig) -> Vec<String> {
+use super::map_transcription_task;
+use crate::config::{DevicePreference, NativeWhisperxConfig, SegmentResolution, VadMethod};
+
+pub(super) fn whisperx_command_options(config: &NativeWhisperxConfig) -> WhisperXCommandOptions {
+    let asr = &config.asr;
+    let mut extra_args = external_whisperx_extra_args(config);
+    if asr.external_whisperx.command_wrapper.is_some() {
+        extra_args.extend([
+            "--wrapped-command".to_string(),
+            asr.external_whisperx.command.to_string_lossy().into_owned(),
+        ]);
+    }
+    let builtin_diarize = config.diarization.enabled && config.diarization.hf_token.is_none();
+    let model_cache_only = asr.model_cache_only || config.alignment.model_cache_only;
+    if model_cache_only {
+        extra_args.extend(["--model_cache_only".to_string(), "True".to_string()]);
+    }
+    WhisperXCommandOptions {
+        command: asr
+            .external_whisperx
+            .command_wrapper
+            .clone()
+            .unwrap_or_else(|| asr.external_whisperx.command.clone()),
+        model: asr.external_whisperx.model.clone(),
+        task: map_transcription_task(asr.task),
+        language: asr.language.clone(),
+        device: match asr.device {
+            DevicePreference::Cuda => WhisperXDevice::Cuda,
+            // Metal is rejected by `validate_request_config`.
+            DevicePreference::Auto | DevicePreference::Cpu | DevicePreference::Metal => {
+                WhisperXDevice::Cpu
+            }
+        },
+        compute_type: asr
+            .compute_type
+            .clone()
+            .or_else(|| asr.external_whisperx.compute_type.clone()),
+        batch_size: asr.max_batch_size.or(asr.external_whisperx.batch_size),
+        diarize: builtin_diarize,
+        min_speakers: builtin_diarize
+            .then_some(config.diarization.min_speakers)
+            .flatten()
+            .or(asr.external_whisperx.min_speakers),
+        max_speakers: builtin_diarize
+            .then_some(config.diarization.max_speakers)
+            .flatten()
+            .or(asr.external_whisperx.max_speakers),
+        hf_token_env: config
+            .diarization
+            .hf_token_env
+            .clone()
+            .or_else(|| asr.external_whisperx.hf_token_env.clone()),
+        output_dir: asr
+            .external_whisperx
+            .output_dir
+            .clone()
+            .or_else(|| config.output.output_dir.clone()),
+        timeout_seconds: asr.external_whisperx.timeout_seconds,
+        model_dir: asr
+            .model_dir
+            .clone()
+            .or_else(|| config.alignment.model_dir.clone()),
+        model_cache_only: false,
+        no_align: !config.alignment.enabled,
+        interpolate_method: config.alignment.interpolate_method.as_upstream(),
+        return_char_alignments: config.alignment.return_char_alignments,
+        align_model: asr
+            .external_whisperx
+            .align_model
+            .clone()
+            .or_else(|| Some(config.alignment.model_id.clone())),
+        extra_args,
+    }
+}
+
+fn external_whisperx_extra_args(config: &NativeWhisperxConfig) -> Vec<String> {
     let mut args = config.asr.external_whisperx.extra_args.clone();
     push_arg(
         &mut args,

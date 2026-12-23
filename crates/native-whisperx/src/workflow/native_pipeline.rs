@@ -5,144 +5,18 @@ use audio_analysis_transcription::{
     ForcedAlignmentProvider, TranscriptDiarizationProvider, TranscriptionPipelineRequest,
     TranscriptionPipelineResponse, VoiceActivityDetector,
 };
-#[cfg(any(feature = "silero-vad", feature = "pyannote-vad"))]
-use audio_analysis_transcription::{
-    RequestConfiguredCandleWhisperTranscriber, TranscriptionProviderSelection,
-};
 
 use super::pipeline_observer::{NativePipelineProgressObserver, PhaseTimingObserver};
 use super::NativeProgressContext;
-use crate::config::{NativeWhisperxConfig, NativeWhisperxError, VadMethod};
-#[cfg(any(feature = "silero-vad", feature = "pyannote-vad"))]
-use crate::config_mapping::build_native_request_config_for_workflow;
-#[cfg(any(feature = "silero-vad", feature = "pyannote-vad"))]
-use crate::native_diarization_provider;
+use crate::config::NativeWhisperxError;
 use crate::native_media::predecode_native_request_input;
-#[cfg(feature = "pyannote-vad")]
-use crate::native_vad::build_pyannote_vad_provider;
-#[cfg(feature = "silero-vad")]
-use crate::native_vad::build_silero_vad_provider;
 
-#[allow(dead_code)]
-pub(crate) fn run_native_with_selected_vad(
-    request: TranscriptionPipelineRequest,
-    config: &NativeWhisperxConfig,
-) -> Result<TranscriptionPipelineResponse, NativeWhisperxError> {
-    run_native_with_selected_vad_and_progress(request, config, None)
-}
-
-pub(crate) fn run_native_with_selected_vad_and_progress(
-    request: TranscriptionPipelineRequest,
-    config: &NativeWhisperxConfig,
-    progress: Option<NativeProgressContext<'_>>,
-) -> Result<TranscriptionPipelineResponse, NativeWhisperxError> {
-    match config.vad.method {
-        VadMethod::Silero => {
-            #[cfg(feature = "silero-vad")]
-            {
-                let mut vad_provider = build_silero_vad_provider(&config.vad)?;
-                run_native_with_custom_vad(request, config, &mut vad_provider, progress)
-            }
-            #[cfg(not(feature = "silero-vad"))]
-            {
-                let _ = progress;
-                let _ = (request, config);
-                Err(NativeWhisperxError::InvalidConfig(
-                    "native Silero VAD requires the silero-vad feature".to_string(),
-                ))
-            }
-        }
-        VadMethod::Pyannote => {
-            #[cfg(feature = "pyannote-vad")]
-            {
-                let mut vad_provider = build_pyannote_vad_provider(&config.vad)?;
-                run_native_with_custom_vad(request, config, &mut vad_provider, progress)
-            }
-            #[cfg(not(feature = "pyannote-vad"))]
-            {
-                let _ = progress;
-                let _ = (request, config);
-                Err(NativeWhisperxError::InvalidConfig(
-                    "native pyannote VAD requires the pyannote-vad feature".to_string(),
-                ))
-            }
-        }
-        VadMethod::Energy => {
-            let _ = (request, progress);
-            Err(NativeWhisperxError::InvalidConfig(
-                "custom native VAD was requested for energy VAD".to_string(),
-            ))
-        }
-    }
-}
-
-#[cfg(any(feature = "silero-vad", feature = "pyannote-vad"))]
-fn run_native_with_custom_vad(
-    request: TranscriptionPipelineRequest,
-    config: &NativeWhisperxConfig,
-    vad_provider: &mut dyn VoiceActivityDetector,
-    progress: Option<NativeProgressContext<'_>>,
-) -> Result<TranscriptionPipelineResponse, NativeWhisperxError> {
-    #[cfg(not(feature = "diarization"))]
-    let _ = config;
-
-    let TranscriptionProviderSelection::CandleWhisper(options) = &request.provider else {
-        return Err(NativeWhisperxError::InvalidConfig(
-            "custom native VAD requires the Candle Whisper native provider".to_string(),
-        ));
-    };
-    let request_config = build_native_request_config_for_workflow(config)?;
-    let mut asr_provider =
-        RequestConfiguredCandleWhisperTranscriber::new(options.clone(), request_config);
-
-    #[cfg(feature = "diarization")]
-    {
-        if request.diarization.enabled {
-            let mut diarizer = native_diarization_provider(config)?;
-            return run_native_with_optional_alignment_and_progress(
-                request,
-                vad_provider,
-                &mut asr_provider,
-                Some(&mut diarizer as &mut dyn TranscriptDiarizationProvider),
-                progress,
-            );
-        }
-    }
-
-    run_native_with_optional_alignment_and_progress(
-        request,
-        vad_provider,
-        &mut asr_provider,
-        None,
-        progress,
-    )
-}
-
-#[allow(dead_code)]
-pub(crate) fn run_native_with_optional_alignment(
+/// Decodes the input, aligns when requested, and reports phases and progress.
+pub(super) fn run_native_pipeline(
     request: TranscriptionPipelineRequest,
     vad_provider: &mut dyn VoiceActivityDetector,
     asr_provider: &mut dyn AudioTranscriptionProvider,
-    #[cfg_attr(not(feature = "diarization"), allow(unused_variables))] diarization_provider: Option<
-        &mut dyn TranscriptDiarizationProvider,
-    >,
-) -> Result<TranscriptionPipelineResponse, NativeWhisperxError> {
-    run_native_with_optional_alignment_and_progress(
-        request,
-        vad_provider,
-        asr_provider,
-        diarization_provider,
-        None,
-    )
-}
-
-pub(crate) fn run_native_with_optional_alignment_and_progress(
-    request: TranscriptionPipelineRequest,
-    vad_provider: &mut dyn VoiceActivityDetector,
-    asr_provider: &mut dyn AudioTranscriptionProvider,
-    #[cfg_attr(not(feature = "diarization"), allow(unused_variables))] diarization_provider: Option<
-        &mut dyn TranscriptDiarizationProvider,
-    >,
+    diarization_provider: Option<&mut dyn TranscriptDiarizationProvider>,
     progress: Option<NativeProgressContext<'_>>,
 ) -> Result<TranscriptionPipelineResponse, NativeWhisperxError> {
     let (request, mut decode_diagnostics) = predecode_native_request_input(request)?;
@@ -188,8 +62,8 @@ mod tests {
     #[cfg(feature = "media-decode")]
     use crate::config::{
         resolve_automatic_workflow_selection, AlignmentConfig, AsrConfig, DiarizationConfig,
-        InputSource, OutputConfig, SelectedMediaError, SelectedMediaInput, TranslationConfig,
-        VadConfig,
+        InputSource, NativeWhisperxConfig, OutputConfig, SelectedMediaError, SelectedMediaInput,
+        TranslationConfig, VadConfig,
     };
     #[cfg(feature = "media-decode")]
     use crate::config_mapping::build_transcription_request;
@@ -223,7 +97,7 @@ mod tests {
         let mut vad = RecordingVad::default();
         let mut asr = RecordingAsr::default();
 
-        let error = run_native_with_optional_alignment(request, &mut vad, &mut asr, None)
+        let error = run_native_pipeline(request, &mut vad, &mut asr, None, None)
             .expect_err("corrupt non-WAV media should fail during native decode")
             .to_string();
 
@@ -246,7 +120,7 @@ mod tests {
         let mut vad = RecordingVad::default();
         let mut asr = RecordingAsr::default();
 
-        let error = run_native_with_optional_alignment(request, &mut vad, &mut asr, None)
+        let error = run_native_pipeline(request, &mut vad, &mut asr, None, None)
             .expect_err("non-WAV media should require media-decode")
             .to_string();
 
@@ -286,7 +160,7 @@ mod tests {
         let mut vad = RecordingVad::default();
         let mut asr = RecordingAsr::default();
 
-        let response = run_native_with_optional_alignment(request, &mut vad, &mut asr, None)?;
+        let response = run_native_pipeline(request, &mut vad, &mut asr, None, None)?;
 
         assert_eq!(vad.calls, 1);
         assert_eq!(asr.calls, 1);
@@ -336,7 +210,7 @@ mod tests {
             };
             let mut vad = RecordingVad::default();
             let mut asr = RecordingAsr::default();
-            run_native_with_optional_alignment(request, &mut vad, &mut asr, None)?;
+            run_native_pipeline(request, &mut vad, &mut asr, None, None)?;
             Ok(asr
                 .audio
                 .expect("ASR should receive upstream-decoded media")
@@ -367,7 +241,7 @@ mod tests {
         let mut vad = RecordingVad::default();
         let mut asr = RecordingAsr::default();
 
-        let response = run_native_with_optional_alignment(request, &mut vad, &mut asr, None)?;
+        let response = run_native_pipeline(request, &mut vad, &mut asr, None, None)?;
 
         assert_eq!(vad.calls, 1);
         assert_eq!(asr.calls, 1);
@@ -594,7 +468,7 @@ mod tests {
             };
             let mut task_tracker = crate::workflow::ProgressTaskTracker::default();
 
-            let error = run_native_with_optional_alignment_and_progress(
+            let error = run_native_pipeline(
                 request,
                 &mut vad,
                 &mut asr,
@@ -633,7 +507,7 @@ mod tests {
         };
         let mut task_tracker = crate::workflow::ProgressTaskTracker::default();
 
-        let error = run_native_with_optional_alignment_and_progress(
+        let error = run_native_pipeline(
             request,
             &mut vad,
             &mut asr,
@@ -674,7 +548,7 @@ mod tests {
         };
         let mut task_tracker = crate::workflow::ProgressTaskTracker::default();
 
-        run_native_with_optional_alignment_and_progress(
+        run_native_pipeline(
             request,
             &mut vad,
             &mut asr,
@@ -705,7 +579,7 @@ mod tests {
         let mut task_tracker = crate::workflow::ProgressTaskTracker::default();
         let cancellation = CancellationHandle::new();
 
-        let response = run_native_with_optional_alignment_and_progress(
+        let response = run_native_pipeline(
             request,
             &mut vad,
             &mut asr,
@@ -795,7 +669,7 @@ mod tests {
         let mut vad = RecordingVad::default();
         let mut asr = DiagnosticAsr;
 
-        let response = run_native_with_optional_alignment(request, &mut vad, &mut asr, None)
+        let response = run_native_pipeline(request, &mut vad, &mut asr, None, None)
             .expect("native Q8 diagnostic pipeline should run");
 
         for expected in [

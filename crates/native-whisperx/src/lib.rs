@@ -83,7 +83,7 @@ mod translation;
 pub(crate) use diarization::native_diarization_provider;
 pub use speaker::correct_speaker;
 pub(crate) use speaker::save_draft_speakers_from_response;
-pub(crate) use translation::run_native_with_translation_with_progress;
+pub(crate) use translation::run_native_with_translation;
 #[cfg(feature = "translation")]
 pub use translation::LegacyPytorchError;
 #[cfg(feature = "translation")]

@@ -1,11 +1,11 @@
 //! Speaker correction and draft Speaker Library profile persistence.
 
+#[cfg(feature = "diarization")]
+use std::collections::BTreeSet;
 use std::{
     collections::BTreeMap,
     time::{SystemTime, UNIX_EPOCH},
 };
-#[cfg(feature = "diarization")]
-use std::{collections::BTreeSet, path::Path};
 
 use audio_analysis_speakers::{
     SpeakerAudio, SpeakerEmbedding, SpeakerEmbeddingExtractor, SpectralSpeakerEmbedder,
@@ -473,26 +473,6 @@ fn current_unix_seconds_string() -> String {
     current_unix_seconds().to_string()
 }
 
-#[cfg(feature = "diarization")]
-#[allow(dead_code)]
-pub(crate) fn read_whisperx_directory_state_for_ui(
-    path: &Path,
-) -> Result<crate::SpeakerDirectoryState, NativeWhisperxError> {
-    let resolved = crate::speaker_directory::read_speaker_directory_state(
-        &crate::speaker_directory::ResolvedSpeakerDirectory {
-            path: path.to_path_buf(),
-            scope: crate::speaker_directory::ResolvedSpeakerDirectoryScope::Local,
-        },
-    )?;
-    Ok(resolved)
-}
-
-#[cfg(feature = "diarization")]
-#[allow(dead_code)]
-pub(crate) fn ensure_output_format_dir(path: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(path)
-}
-
 impl From<&NativeWhisperxConfig> for OutputConfig {
     fn from(_value: &NativeWhisperxConfig) -> Self {
         OutputConfig::default()
@@ -523,6 +503,8 @@ mod tests {
     #[cfg(feature = "diarization")]
     use audio_analysis_transcription::SpeakerDiarizationResponse;
     use std::fs;
+    #[cfg(feature = "diarization")]
+    use std::path::Path;
 
     #[cfg(feature = "diarization")]
     #[test]
