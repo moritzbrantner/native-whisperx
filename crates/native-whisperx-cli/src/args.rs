@@ -3,14 +3,16 @@
 use std::path::PathBuf;
 
 use clap::{ArgAction, Args, ValueEnum};
-use native_whisperx::{AssignmentPolicy, SegmentResolution, VadMethod};
+use native_whisperx::{
+    AlignmentConfig, AsrConfig, AssignmentPolicy, SegmentResolution, TranslationConfig, VadMethod,
+};
 
 use crate::SpeakerDirectoryArgs;
 
 #[derive(Debug, Args)]
 pub(crate) struct LiveTranscribeArgs {
     pub(crate) source: String,
-    #[arg(long, default_value = "small")]
+    #[arg(long, default_value_t = AsrConfig::default().model_id)]
     pub(crate) model: String,
     #[arg(long = "model-dir", visible_alias = "model_dir")]
     pub(crate) model_dir: Option<PathBuf>,
@@ -49,7 +51,7 @@ pub(crate) struct TranscribeArgs {
     pub(crate) audio_track: Option<usize>,
     #[arg(long, visible_alias = "whisper_bundle")]
     pub(crate) whisper_bundle: Option<PathBuf>,
-    #[arg(long, default_value = "small")]
+    #[arg(long, default_value_t = AsrConfig::default().model_id)]
     pub(crate) model: String,
     #[arg(long, value_enum, default_value_t = CliTask::Transcribe)]
     pub(crate) task: CliTask,
@@ -78,7 +80,7 @@ pub(crate) struct TranscribeArgs {
     #[arg(
         long = "align-model",
         visible_alias = "align_model",
-        default_value = "facebook/wav2vec2-base-960h"
+        default_value_t = AlignmentConfig::default().model_id
     )]
     pub(crate) alignment_model: String,
     #[arg(long = "model-dir", visible_alias = "model_dir")]
@@ -102,7 +104,7 @@ pub(crate) struct TranscribeArgs {
     #[arg(
         long = "translation-max-new-tokens",
         visible_alias = "translation_max_new_tokens",
-        default_value_t = 256
+        default_value_t = TranslationConfig::default().max_new_tokens
     )]
     pub(crate) translation_max_new_tokens: usize,
     #[arg(long = "interpolate-method", visible_alias = "interpolate_method", value_enum, default_value_t = CliAlignmentInterpolationMethod::Nearest)]

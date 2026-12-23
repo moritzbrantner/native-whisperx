@@ -10,7 +10,9 @@ mod bench_runner;
 mod fixture_prep;
 mod fixtures;
 mod goldens;
+mod onnx_runtime;
 mod summary;
+mod worker;
 
 pub(crate) use args::*;
 pub(crate) use bench::*;
@@ -20,7 +22,9 @@ pub(crate) use bench_runner::*;
 use fixture_prep::*;
 pub(crate) use fixtures::*;
 pub(crate) use goldens::*;
+use onnx_runtime::*;
 pub(crate) use summary::*;
+use worker::CaseWorker;
 
 pub(crate) fn parity_command(args: ParityArgs) -> anyhow::Result<()> {
     ensure_whisperx_compat_enabled("Python WhisperX parity oracle")?;
@@ -153,14 +157,6 @@ fn dotenv_value(key: &str) -> Option<String> {
         return Some(value.to_string());
     }
     None
-}
-
-fn resolve_cli_path_with_root(path: PathBuf, root: &Path) -> PathBuf {
-    if path.is_relative() {
-        root.join(path)
-    } else {
-        path
-    }
 }
 
 #[cfg(test)]

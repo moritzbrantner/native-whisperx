@@ -2,19 +2,23 @@
 
 use super::*;
 use clap::Args;
+use native_whisperx::AlignmentConfig;
+
+/// Where the documented WhisperX virtual environment installs its command.
+pub(crate) const DEFAULT_WHISPERX_COMMAND: &str = ".audio-tools/whisperx-venv/bin/whisperx";
 
 #[derive(Debug, Args)]
 pub(crate) struct ParityArgs {
     pub(crate) input: PathBuf,
     #[arg(long, visible_alias = "whisperx_command")]
     pub(crate) whisperx_command: Option<PathBuf>,
-    #[arg(long, visible_alias = "whisperx_model", default_value = "small")]
+    #[arg(long, visible_alias = "whisperx_model", default_value_t = WhisperxOracleConfig::default().model)]
     pub(crate) whisperx_model: String,
     #[arg(long, visible_alias = "expected_json")]
     pub(crate) expected_json: Option<PathBuf>,
     #[arg(long, visible_alias = "whisper_bundle")]
     pub(crate) whisper_bundle: Option<PathBuf>,
-    #[arg(long, default_value = "small")]
+    #[arg(long, default_value_t = AsrConfig::default().model_id)]
     pub(crate) model: String,
     #[arg(long, value_enum, default_value_t = CliDevicePreference::Auto)]
     pub(crate) device: CliDevicePreference,
@@ -25,7 +29,7 @@ pub(crate) struct ParityArgs {
     #[arg(
         long = "align-model",
         visible_alias = "align_model",
-        default_value = "facebook/wav2vec2-base-960h"
+        default_value_t = AlignmentConfig::default().model_id
     )]
     pub(crate) alignment_model: String,
     #[arg(long = "model-dir", visible_alias = "model_dir")]
@@ -184,7 +188,7 @@ pub(crate) struct ParityGoldensArgs {
     #[arg(
         long,
         visible_alias = "whisperx_command",
-        default_value = ".audio-tools/whisperx-venv/bin/whisperx"
+        default_value = DEFAULT_WHISPERX_COMMAND
     )]
     pub(crate) whisperx_command: PathBuf,
     #[arg(long = "model-dir", visible_alias = "model_dir")]

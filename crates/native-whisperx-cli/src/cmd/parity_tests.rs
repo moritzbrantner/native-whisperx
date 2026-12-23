@@ -79,7 +79,13 @@ fn fixture_cli_options_apply_model_dir_and_cache_only_to_translation() {
         ..bench_fixture_defaults()
     };
 
-    apply_fixture_model_options(&mut fixture, Some(&model_dir), true);
+    apply_model_options(
+        &mut fixture.native_asr,
+        &mut fixture.alignment,
+        &mut fixture.translation,
+        Some(&model_dir),
+        true,
+    );
 
     assert_eq!(
         fixture.translation.model_dir.as_deref(),
@@ -276,7 +282,12 @@ fn infers_ort_dylib_path_from_whisperx_environment_for_native_onnx_vad() {
     };
 
     assert_eq!(
-        inferred_ort_dylib_path_with_env(&fixture, None),
+        inferred_ort_dylib_path_with_env(
+            &fixture.vad,
+            &fixture.diarization,
+            &fixture.whisperx,
+            None
+        ),
         Some(dylib)
     );
 }
@@ -294,7 +305,12 @@ fn does_not_infer_ort_dylib_when_env_is_explicit() {
     };
 
     assert_eq!(
-        inferred_ort_dylib_path_with_env(&fixture, Some(OsString::from("/explicit/lib.so"))),
+        inferred_ort_dylib_path_with_env(
+            &fixture.vad,
+            &fixture.diarization,
+            &fixture.whisperx,
+            Some(OsString::from("/explicit/lib.so"))
+        ),
         None
     );
 }
@@ -319,7 +335,15 @@ fn does_not_infer_ort_dylib_for_energy_vad() {
         ..bench_fixture_defaults()
     };
 
-    assert_eq!(inferred_ort_dylib_path_with_env(&fixture, None), None);
+    assert_eq!(
+        inferred_ort_dylib_path_with_env(
+            &fixture.vad,
+            &fixture.diarization,
+            &fixture.whisperx,
+            None
+        ),
+        None
+    );
 }
 
 #[test]
@@ -358,7 +382,12 @@ fn infers_ort_dylib_for_automatic_vad_when_diarization_is_enabled() {
     };
 
     assert_eq!(
-        inferred_ort_dylib_path_with_env(&fixture, None),
+        inferred_ort_dylib_path_with_env(
+            &fixture.vad,
+            &fixture.diarization,
+            &fixture.whisperx,
+            None
+        ),
         Some(dylib)
     );
 }
