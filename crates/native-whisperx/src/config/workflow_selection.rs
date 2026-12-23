@@ -7,10 +7,11 @@ use super::{
     AutomaticWorkflowSelectionResource, ConfigSelection, ModelResourceSource, NativeWhisperxConfig,
     NativeWhisperxError, VadMethod,
 };
+use crate::model_cache::{hugging_face_hub_cache, model_dir_candidates, torch_home};
+use crate::native_vad::{silero_vad_model_loads, PYANNOTE_SEGMENTATION_MODEL_FILE};
 
 const PYANNOTE_COMMUNITY_DIARIZATION_MODEL: &str = "pyannote/speaker-diarization-community-1";
 const PYANNOTE_VAD_MODEL: &str = "pyannote/segmentation-3.0";
-const PYANNOTE_VAD_MODEL_FILE: &str = "segmentation.onnx";
 const SILERO_VAD_MODEL: &str = "snakers4/silero-vad";
 /// Documented model-directory layout for a caller-supplied Silero bundle.
 const SILERO_VAD_MODEL_DIR_FILE: &str = "silero-vad/silero_vad.onnx";
@@ -44,19 +45,7 @@ fn resolve_cached_silero_vad(
     }
     candidates
         .into_iter()
-        .find(|(path, _)| path.is_file() && crate::config_mapping::silero_vad_model_loads(path))
-}
-
-/// `TORCH_HOME`, else `$XDG_CACHE_HOME/torch`, else `$HOME/.cache/torch`, as
-/// PyTorch resolves its hub cache.
-fn torch_home() -> Option<PathBuf> {
-    if let Some(home) = std::env::var_os("TORCH_HOME") {
-        return Some(PathBuf::from(home));
-    }
-    if let Some(cache) = std::env::var_os("XDG_CACHE_HOME") {
-        return Some(PathBuf::from(cache).join("torch"));
-    }
-    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache/torch"))
+        .find(|(path, _)| path.is_file() && silero_vad_model_loads(path))
 }
 
 pub fn resolve_automatic_workflow_selection(
@@ -84,7 +73,7 @@ pub fn resolve_automatic_workflow_selection(
             resolved
                 .vad
                 .model_file
-                .get_or_insert_with(|| PYANNOTE_VAD_MODEL_FILE.to_string());
+                .get_or_insert_with(|| PYANNOTE_SEGMENTATION_MODEL_FILE.to_string());
             decisions.push(AutomaticWorkflowSelectionDecision {
                 target: AutomaticWorkflowSelectionResource::Vad,
                 selection: ConfigSelection::Automatic,
@@ -227,7 +216,7 @@ fn resolve_cached_model_dir(
     ready: fn(&Path) -> bool,
 ) -> Option<(PathBuf, ModelResourceSource)> {
     for root in roots {
-        for candidate in hf_cache_candidates(&root.path, model_id) {
+        for candidate in model_dir_candidates(&root.path, model_id) {
             if ready(&candidate) {
                 return Some((candidate, root.source));
             }
@@ -250,32 +239,13 @@ fn hugging_face_cache_roots(model_dir: Option<&Path>) -> Vec<CacheRoot> {
             source: ModelResourceSource::ModelDir,
         });
     }
-    if let Some(home) = std::env::var_os("HF_HOME") {
+    if let Some(path) = hugging_face_hub_cache() {
         roots.push(CacheRoot {
-            path: PathBuf::from(home).join("hub"),
-            source: ModelResourceSource::HuggingFaceCache,
-        });
-    } else if let Some(home) = std::env::var_os("HOME") {
-        roots.push(CacheRoot {
-            path: PathBuf::from(home).join(".cache/huggingface/hub"),
+            path,
             source: ModelResourceSource::HuggingFaceCache,
         });
     }
     roots
-}
-
-fn hf_cache_candidates(root: &Path, model_id: &str) -> Vec<PathBuf> {
-    let mut candidates = vec![root.to_path_buf(), root.join(model_id.replace('/', "--"))];
-    let hf_repo_dir = root.join(format!("models--{}", model_id.replace('/', "--")));
-    if let Ok(snapshot) = std::fs::read_to_string(hf_repo_dir.join("refs/main")) {
-        candidates.push(hf_repo_dir.join("snapshots").join(snapshot.trim()));
-    }
-    if let Ok(entries) = std::fs::read_dir(hf_repo_dir.join("snapshots")) {
-        for entry in entries.flatten() {
-            candidates.push(entry.path());
-        }
-    }
-    candidates
 }
 
 fn pyannote_vad_ready(path: &Path) -> bool {
@@ -488,7 +458,7 @@ mod tests {
         let empty_cache = tempfile::tempdir().expect("empty Hugging Face cache");
         let _env = EnvVarGuard::set("HF_HOME", empty_cache.path());
         let secret = "hf_secret_token";
-        let error = crate::build_transcription_request(&NativeWhisperxConfig {
+        let error = crate::config_mapping::build_transcription_request(&NativeWhisperxConfig {
             diarization: DiarizationConfig {
                 enabled: true,
                 model_selection: ConfigSelection::Automatic,
@@ -581,7 +551,11 @@ mod tests {
     #[cfg(feature = "pyannote-vad")]
     fn write_ready_vad(path: &Path) {
         fs::create_dir_all(path).expect("vad dir");
-        fs::write(path.join(PYANNOTE_VAD_MODEL_FILE), pyannote_model()).expect("vad model");
+        fs::write(
+            path.join(PYANNOTE_SEGMENTATION_MODEL_FILE),
+            pyannote_model(),
+        )
+        .expect("vad model");
         fs::write(path.join("MODEL_PROVENANCE.md"), b"provenance").expect("provenance");
         let manifest = serde_json::json!({
             "schemaVersion": 1,

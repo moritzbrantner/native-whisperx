@@ -90,9 +90,9 @@ pub(crate) fn runtime_speaker_library_status(
         return Ok(RuntimeSpeakerLibraryStatus::Disabled);
     }
 
-    let current_dir = std::env::current_dir()?;
-    let resolved =
-        crate::resolve_speaker_directory(&config.diarization.speaker_directory, &current_dir)?;
+    let resolved = crate::speaker_directory::resolve_active_speaker_directory(
+        &config.diarization.speaker_directory,
+    )?;
     let path = crate::speaker_directory::speaker_library_path(&resolved.path);
     match fs::read_to_string(&path) {
         Ok(json) => {
@@ -560,9 +560,26 @@ impl audio_analysis_speakers::VoiceActivityDetector for TranscriptSpeechSpanVad 
 #[cfg(all(test, feature = "diarization"))]
 mod tests {
     use super::*;
+    #[cfg(feature = "diarization")]
+    use crate::config::{
+        AlignmentConfig, AsrConfig, DiarizationConfig, InputSource, OutputConfig,
+        TranslationConfig, VadConfig,
+    };
+    #[cfg(all(feature = "diarization", feature = "whisperx-compat"))]
+    use crate::config_mapping::build_transcription_request;
+    #[cfg(feature = "diarization")]
+    use crate::speaker_directory::{SpeakerDirectoryScope, SpeakerDirectorySelection};
+    #[cfg(feature = "diarization")]
+    use crate::test_support::{
+        other_model_library, sine_into, timed_transcript, two_speaker_loaded_audio,
+    };
     use audio_analysis_speakers::{
         SpeakerEmbeddingModel, SpeakerEmbeddingModelFamily, SpeakerId, SpeakerLabel, SpeakerProfile,
     };
+    #[cfg(feature = "diarization")]
+    use audio_analysis_transcription::SpeakerDiarizationOptions;
+    #[cfg(all(feature = "diarization", feature = "whisperx-compat"))]
+    use audio_analysis_transcription::TranscriptionProviderSelection;
 
     fn model(name: &str) -> SpeakerEmbeddingModel {
         SpeakerEmbeddingModel::new(
@@ -671,5 +688,253 @@ mod tests {
         assert!(response.diagnostics.iter().any(|value| {
             value == "speakerLibraryIdentification=skipped-embedding-model-mismatch"
         }));
+    }
+
+    #[cfg(feature = "diarization")]
+    #[test]
+    fn native_diarization_with_runtime_speaker_library_labels_known_speaker(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let audio = two_speaker_loaded_audio();
+        let library = speaker_library_matching_first_span(&audio)?;
+        let transcript = timed_transcript(vec![("hello", 0.20, 0.50), ("world", 1.00, 1.40)])?;
+        let mut provider = ConfiguredNativeDiarizationProvider {
+            speaker_library: RuntimeSpeakerLibraryStatus::Loaded(RuntimeSpeakerLibrary {
+                path: PathBuf::from("/project/.native-whisperx/speakers/library.json"),
+                profile_count: 1,
+                filtered_draft_profiles: 0,
+                use_draft_profiles: true,
+                library,
+            }),
+        };
+
+        let response = provider.diarize(
+            audio,
+            &transcript,
+            &DiarizationOptions {
+                enabled: true,
+                speaker: SpeakerDiarizationOptions {
+                    model_id: "native-spectral-speaker-baseline".to_string(),
+                    ..SpeakerDiarizationOptions::default()
+                },
+            },
+        )?;
+
+        assert_eq!(response.segments[0].speaker, "known-speaker");
+        assert!(response
+            .diagnostics
+            .contains(&"speakerLibraryStatus=loaded".to_string()));
+        assert!(response
+            .diagnostics
+            .contains(&"speakerLibraryProfiles=1".to_string()));
+        Ok(())
+    }
+
+    #[cfg(feature = "diarization")]
+    #[test]
+    fn native_diarization_missing_runtime_speaker_library_keeps_anonymous_labels(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let audio = two_speaker_loaded_audio();
+        let transcript = timed_transcript(vec![("hello", 0.20, 0.50), ("world", 1.00, 1.40)])?;
+        let mut provider = ConfiguredNativeDiarizationProvider {
+            speaker_library: RuntimeSpeakerLibraryStatus::Missing(PathBuf::from(
+                "/missing/library.json",
+            )),
+        };
+
+        let response = provider.diarize(
+            audio,
+            &transcript,
+            &DiarizationOptions {
+                enabled: true,
+                speaker: SpeakerDiarizationOptions {
+                    model_id: "native-spectral-speaker-baseline".to_string(),
+                    ..SpeakerDiarizationOptions::default()
+                },
+            },
+        )?;
+
+        assert!(response
+            .segments
+            .iter()
+            .all(|segment| segment.speaker.starts_with("speaker_")));
+        assert!(response
+            .diagnostics
+            .contains(&"speakerLibraryStatus=missing".to_string()));
+        Ok(())
+    }
+
+    /// Diarizes with a library and without one.
+    #[cfg(feature = "diarization")]
+    fn diarize_with_and_without_library(
+        audio: &LoadedAudio,
+        words: Vec<(&str, f64, f64)>,
+        library: SpeakerLibrary,
+    ) -> std::result::Result<[SpeakerDiarizationResponse; 2], Box<dyn std::error::Error>> {
+        let transcript = timed_transcript(words)?;
+        let options = DiarizationOptions {
+            enabled: true,
+            speaker: SpeakerDiarizationOptions {
+                model_id: "native-spectral-speaker-baseline".to_string(),
+                ..SpeakerDiarizationOptions::default()
+            },
+        };
+        let path = PathBuf::from("library.json");
+        let diarize = |speaker_library| {
+            ConfiguredNativeDiarizationProvider { speaker_library }.diarize(
+                audio.clone(),
+                &transcript,
+                &options,
+            )
+        };
+        Ok([
+            diarize(RuntimeSpeakerLibraryStatus::Loaded(RuntimeSpeakerLibrary {
+                path: path.clone(),
+                profile_count: library.len(),
+                filtered_draft_profiles: 0,
+                use_draft_profiles: true,
+                library,
+            }))?,
+            diarize(RuntimeSpeakerLibraryStatus::Missing(path))?,
+        ])
+    }
+
+    #[cfg(feature = "diarization")]
+    #[test]
+    fn library_without_a_match_does_not_change_diarization(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let audio = two_speaker_loaded_audio();
+        let mut stranger = audio.clone();
+        sine_into(&mut stranger.samples, stranger.sample_rate, 0.0, 6_000.0);
+        let library = speaker_library_matching_first_span(&stranger)?;
+
+        // Adjacent words, most of them shorter than 0.2 s.
+        let [with_library, without_library] = diarize_with_and_without_library(
+            &audio,
+            vec![
+                ("so", 0.20, 0.30),
+                ("it", 0.32, 0.40),
+                ("is", 0.42, 0.50),
+                ("yes", 1.00, 1.12),
+                ("indeed", 1.14, 1.40),
+            ],
+            library,
+        )?;
+
+        assert_eq!(without_library.segments.len(), 2);
+        assert_eq!(with_library.segments, without_library.segments);
+        Ok(())
+    }
+
+    #[cfg(feature = "diarization")]
+    #[test]
+    fn library_from_another_embedding_model_is_skipped(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let [with_library, without_library] = diarize_with_and_without_library(
+            &two_speaker_loaded_audio(),
+            vec![("hello", 0.20, 0.50), ("world", 1.00, 1.40)],
+            other_model_library()?,
+        )?;
+
+        assert_eq!(with_library.segments, without_library.segments);
+        assert!(with_library.diagnostics.contains(
+            &"speakerLibraryIdentification=skipped-embedding-model-mismatch".to_string()
+        ));
+        Ok(())
+    }
+
+    #[cfg(feature = "diarization")]
+    #[test]
+    fn runtime_speaker_library_can_be_disabled_explicitly() {
+        let config = NativeWhisperxConfig {
+            input: InputSource::Path {
+                path: PathBuf::from("sample.wav"),
+            },
+            asr: AsrConfig::default(),
+            translation: TranslationConfig::default(),
+            vad: VadConfig::default(),
+            alignment: AlignmentConfig::default(),
+            diarization: DiarizationConfig {
+                enabled: true,
+                disable_speaker_library: true,
+                speaker_directory: SpeakerDirectorySelection {
+                    scope: SpeakerDirectoryScope::Local,
+                    explicit_path: Some(PathBuf::from("/ignored")),
+                },
+                ..DiarizationConfig::default()
+            },
+            output: OutputConfig::default(),
+        };
+
+        assert!(matches!(
+            runtime_speaker_library_status(&config).expect("status"),
+            RuntimeSpeakerLibraryStatus::Disabled
+        ));
+    }
+
+    #[cfg(all(feature = "diarization", feature = "whisperx-compat"))]
+    #[test]
+    fn external_whisperx_ignores_runtime_speaker_library_selection() {
+        let config = NativeWhisperxConfig {
+            input: InputSource::Path {
+                path: PathBuf::from("sample.wav"),
+            },
+            asr: AsrConfig {
+                provider: AsrProvider::ExternalWhisperX,
+                ..AsrConfig::default()
+            },
+            translation: TranslationConfig::default(),
+            vad: VadConfig::default(),
+            alignment: AlignmentConfig::default(),
+            diarization: DiarizationConfig {
+                enabled: true,
+                speaker_directory: SpeakerDirectorySelection {
+                    scope: SpeakerDirectoryScope::Auto,
+                    explicit_path: Some(PathBuf::from("/ignored")),
+                },
+                ..DiarizationConfig::default()
+            },
+            output: OutputConfig::default(),
+        };
+
+        assert!(matches!(
+            runtime_speaker_library_status(&config).expect("status"),
+            RuntimeSpeakerLibraryStatus::ExternalWhisperX
+        ));
+        let request = build_transcription_request(&config).expect("external request should build");
+        match request.provider {
+            TranscriptionProviderSelection::ExternalWhisperX(options) => {
+                assert!(!options
+                    .extra_args
+                    .iter()
+                    .any(|arg| arg.contains("speaker-library")
+                        || arg.contains("speakerLibrary")
+                        || arg.contains("speaker_directory")));
+            }
+            other => panic!("expected external provider, got {other:?}"),
+        }
+    }
+
+    #[cfg(feature = "diarization")]
+    fn speaker_library_matching_first_span(
+        audio: &LoadedAudio,
+    ) -> std::result::Result<SpeakerLibrary, Box<dyn std::error::Error>> {
+        use audio_analysis_speakers::{
+            SpeakerEmbeddingExtractor, SpeakerId, SpeakerLabel, SpeakerProfile,
+        };
+
+        let start = (0.20 * audio.sample_rate as f32) as usize;
+        let end = (0.50 * audio.sample_rate as f32) as usize;
+        let speaker_audio = SpeakerAudio::mono(&audio.samples[start..end], audio.sample_rate)?;
+        let mut embedder = SpectralSpeakerEmbedder::default();
+        let embedding = embedder.embed_speaker(&speaker_audio)?;
+        let mut library = SpeakerLibrary::new();
+        library.add_profile(
+            SpeakerProfile::new(
+                SpeakerId::new("known-speaker")?,
+                SpeakerLabel::new("Known Speaker")?,
+            )
+            .with_embedding(embedding)?,
+        )?;
+        Ok(library)
     }
 }
