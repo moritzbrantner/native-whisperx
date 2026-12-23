@@ -829,18 +829,19 @@ impl SegmentTranslator for MarianSegmentTranslator {
             .encoder()
             .forward(&input, 0)
             .map_err(candle_translation_error)?;
+        // The decoder keeps the attention state of earlier tokens, so each step
+        // only computes the newest one.
         let mut generated = vec![self.config.decoder_start_token_id];
-        for _ in 0..options.max_new_tokens {
-            self.model.reset_kv_cache();
-            let decoder_input = candle_core::Tensor::new(generated.as_slice(), &self.device)
+        for position in 0..options.max_new_tokens {
+            let decoder_input = candle_core::Tensor::new(&generated[position..], &self.device)
                 .and_then(|tensor| tensor.unsqueeze(0))
                 .map_err(candle_translation_error)?;
             let logits = self
                 .model
-                .decode(&decoder_input, &encoder_xs, 0)
+                .decode(&decoder_input, &encoder_xs, position)
                 .map_err(candle_translation_error)?;
             let next_logits = logits
-                .i((0, generated.len() - 1))
+                .i((0, 0))
                 .and_then(|logits| logits.to_vec1::<f32>())
                 .map_err(candle_translation_error)?;
             let next = next_logits
