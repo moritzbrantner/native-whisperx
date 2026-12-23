@@ -6,8 +6,9 @@ use std::{collections::BTreeMap, fs, io::ErrorKind, path::PathBuf};
 #[cfg(feature = "diarization")]
 use audio_analysis_speakers::{
     AudioRuntime, DiarizationSegment, DiarizedSpeaker, EnergyVoiceActivityDetector, SpeakerAudio,
-    SpeakerDiarizer, SpeakerEmbedding, SpeakerIdentificationOptions, SpeakerLibrary,
-    SpeakerSegmentPrediction, SpectralSpeakerEmbedder, SpeechSpan, WindowedSpeakerDiarizer,
+    SpeakerDiarizer, SpeakerEmbedding, SpeakerEmbeddingExtractor, SpeakerIdentificationOptions,
+    SpeakerLibrary, SpeakerSegmentPrediction, SpectralSpeakerEmbedder, SpeechSpan, VadOptions,
+    WindowedSpeakerDiarizer,
 };
 #[cfg(feature = "diarization")]
 use audio_analysis_transcription::{
@@ -284,18 +285,24 @@ fn diarize_with_speaker_library(
 
     let speaker_audio = SpeakerAudio::mono(&audio.samples, audio.sample_rate)?;
     let embedder = SpectralSpeakerEmbedder::default();
+    if library_uses_other_model(&library, &embedder) {
+        return diarize_without_incompatible_library(audio, transcript, options);
+    }
     let spans = speech_spans_from_transcript_for_diarization(transcript, audio.duration_seconds())?;
+    // Same settings as the provider uses without a library.
     let result = if spans.is_empty() {
         let vad = EnergyVoiceActivityDetector;
         let mut diarizer = runtime_library_diarizer(embedder, vad, library)
             .cluster_threshold(0.95)?
-            .speaker_bounds(options.min_speakers, options.max_speakers)?;
+            .speaker_bounds(options.min_speakers, options.max_speakers)?
+            .min_speaker_evidence_seconds(0.0)?;
         SpeakerDiarizer::diarize(&mut diarizer, &speaker_audio)?
     } else {
         let vad = TranscriptSpeechSpanVad { spans };
         let mut diarizer = runtime_library_diarizer(embedder, vad, library)
             .cluster_threshold(0.95)?
-            .speaker_bounds(options.min_speakers, options.max_speakers)?;
+            .speaker_bounds(options.min_speakers, options.max_speakers)?
+            .min_speaker_evidence_seconds(0.0)?;
         SpeakerDiarizer::diarize(&mut diarizer, &speaker_audio)?
     };
 
@@ -320,17 +327,19 @@ fn diarize_with_speaker_library_and_onnx_embeddings(
     let config = options.onnx_speaker_embedding_config()?;
     let speaker_audio = SpeakerAudio::mono(&audio.samples, audio.sample_rate)?;
     let embedder = audio_analysis_speakers::OnnxSpeakerEmbedder::from_config(config)?;
+    if library_uses_other_model(&library, &embedder) {
+        return diarize_without_incompatible_library(audio, transcript, options);
+    }
     let spans = speech_spans_from_transcript_for_diarization(transcript, audio.duration_seconds())?;
+    // Same settings as the provider uses without a library.
     let result = if spans.is_empty() {
-        let vad = EnergyVoiceActivityDetector::default();
+        let vad = EnergyVoiceActivityDetector;
         let mut diarizer = runtime_library_diarizer(embedder, vad, library)
-            .cluster_threshold(0.95)?
             .speaker_bounds(options.min_speakers, options.max_speakers)?;
         SpeakerDiarizer::diarize(&mut diarizer, &speaker_audio)?
     } else {
         let vad = TranscriptSpeechSpanVad { spans };
         let mut diarizer = runtime_library_diarizer(embedder, vad, library)
-            .cluster_threshold(0.95)?
             .speaker_bounds(options.min_speakers, options.max_speakers)?;
         SpeakerDiarizer::diarize(&mut diarizer, &speaker_audio)?
     };
@@ -354,6 +363,31 @@ fn diarize_with_speaker_library_and_onnx_embeddings(
 ) -> media_core::Result<SpeakerDiarizationResponse> {
     let mut provider = NativeSpeakerDiarizationProvider;
     provider.diarize(_audio, _transcript, _options)
+}
+
+/// Embeddings of different models cannot be compared, so such a library cannot
+/// name any speaker of this run.
+#[cfg(feature = "diarization")]
+fn library_uses_other_model(
+    library: &SpeakerLibrary,
+    embedder: &impl SpeakerEmbeddingExtractor,
+) -> bool {
+    library
+        .embedding_model()
+        .is_some_and(|model| *model != embedder.model_info())
+}
+
+#[cfg(feature = "diarization")]
+fn diarize_without_incompatible_library(
+    audio: LoadedAudio,
+    transcript: &media_core::TranscriptionContract,
+    options: &DiarizationOptions,
+) -> media_core::Result<SpeakerDiarizationResponse> {
+    let mut response = NativeSpeakerDiarizationProvider.diarize(audio, transcript, options)?;
+    response
+        .diagnostics
+        .push("speakerLibraryIdentification=skipped-embedding-model-mismatch".to_string());
+    Ok(response)
 }
 
 #[cfg(feature = "diarization")]
@@ -423,14 +457,10 @@ fn speech_spans_from_transcript_for_diarization(
                         end, audio_duration_seconds
                     )));
                 }
-                spans.push(SpeechSpan::new(
-                    start,
-                    end,
-                    word.confidence().unwrap_or(1.0),
-                )?);
+                spans.push(SpeechSpan::new(start, end, 1.0)?);
             }
         }
-        return Ok(spans);
+        return Ok(merge_adjacent_spans(spans));
     }
 
     for segment in &transcript.segments {
@@ -448,7 +478,26 @@ fn speech_spans_from_transcript_for_diarization(
         }
         spans.push(SpeechSpan::new(start, end, 1.0)?);
     }
-    Ok(spans)
+    Ok(merge_adjacent_spans(spans))
+}
+
+/// Joins consecutive words into stretches of speech. A single word is often too
+/// short to identify a speaker, and clustering time grows with the cube of the
+/// number of spans.
+#[cfg(feature = "diarization")]
+fn merge_adjacent_spans(mut spans: Vec<SpeechSpan>) -> Vec<SpeechSpan> {
+    let merge_gap_seconds = VadOptions::default().merge_gap_seconds;
+    spans.sort_by(|left, right| left.start_seconds.total_cmp(&right.start_seconds));
+    let mut merged: Vec<SpeechSpan> = Vec::new();
+    for span in spans {
+        match merged.last_mut() {
+            Some(last) if span.start_seconds - last.end_seconds <= merge_gap_seconds => {
+                last.end_seconds = last.end_seconds.max(span.end_seconds);
+            }
+            _ => merged.push(span),
+        }
+    }
+    merged
 }
 
 #[cfg(feature = "diarization")]

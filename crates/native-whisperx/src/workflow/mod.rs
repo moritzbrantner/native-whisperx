@@ -459,7 +459,7 @@ pub(crate) fn run_one_with_control_selected(
         append_native_alignment_diagnostics(&mut response, &resolved_config);
         append_native_diarization_diagnostics(&mut response, &resolved_config);
         ensure_active(cancellation)?;
-        crate::save_draft_speakers_from_response(&mut response, &resolved_config)?;
+        crate::save_draft_speakers_from_response(&mut response, &resolved_config, selected_media)?;
         ensure_active(cancellation)?;
         let (output_files, output_seconds) = write_outputs_with_control(
             &response,

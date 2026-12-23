@@ -143,7 +143,7 @@ pub(crate) fn map_input_source(input: &InputSource) -> TranscriptionSource {
     map_input_source_with_selected_media(input, None)
 }
 
-fn map_input_source_with_selected_media(
+pub(crate) fn map_input_source_with_selected_media(
     input: &InputSource,
     selected_media: Option<SelectedMediaInput>,
 ) -> TranscriptionSource {
