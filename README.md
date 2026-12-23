@@ -29,8 +29,7 @@ Their issue records retain the resource-backed evidence; static deployment or
 ordinary offline tests do not replace that evidence.
 
 See [`docs/parity-matrix.md`](docs/parity-matrix.md) for the capability/evidence
-matrix and [`docs/parity-worklist.md`](docs/parity-worklist.md) for the remaining
-closure sequence.
+matrix.
 
 ## Crates
 
@@ -229,7 +228,6 @@ See:
 
 - [`docs/parity.md`](docs/parity.md) — parity execution model and commands
 - [`docs/parity-matrix.md`](docs/parity-matrix.md) — current capability status
-- [`docs/parity-worklist.md`](docs/parity-worklist.md) — remaining acceptance work
 - [`docs/benchmark-evidence.md`](docs/benchmark-evidence.md) — benchmark evidence policy
 - [`docs/source-development.md`](docs/source-development.md) — exact source-development graph
 

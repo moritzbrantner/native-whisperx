@@ -96,6 +96,25 @@ Until a focused translation ownership decision is made:
 - A future extraction should place Marian/OPUS-MT model/tokenizer glue with a semantically justified translation capability or another explicitly approved owner.
 - Native WhisperX continues to own `TranslationPlan`, curated language policy, pivot planning, and product workflow integration regardless of the eventual execution owner.
 
+## Module map
+
+`crates/native-whisperx` (library), under `src/`:
+
+- `lib.rs`: the curated public facade, re-exports only.
+- `config/`: product configuration and report types; `config/workflow_selection.rs` is the Automatic Workflow Selection policy.
+- `config_mapping.rs`: product configuration to upstream requests. `native_support` rejects unsupported settings, `native_decode` maps decoder settings, `whisperx_oracle` builds the Python oracle command.
+- `native_vad.rs`, `native_media.rs`: VAD providers and media input checks before a run.
+- `model_cache.rs`: the only place in this repository that knows where the Hugging Face and Torch caches are.
+- `workflow/`: finite, multi-input, session, and live-window runs, progress, and cancellation.
+- `translation/`: planning and translated results are permanent; `opus_mt*` and `legacy_pickle` are the [transitional execution](#reusable-translation-execution) (#254 lists what triggers an extraction).
+- `speaker_directory.rs`: Speaker Directory resolution and Speaker Trace. `speaker/`, `diarization/`: identities, corrections, and speaker labels.
+- `live.rs`, `workbench.rs`, `review.rs`: near-live windows, and the product logic behind the local workbench.
+- `output.rs`: output files. `parity/`: everything that compares with Python WhisperX.
+
+`crates/native-whisperx-cli` parses arguments, renders, and serves the local UI
+(`src/ui/`, built from `speaker-directory-ui/` by `build.rs`; needs Bun). Product
+decisions belong in the library.
+
 ## Resource ownership
 
 Native WhisperX owns resource **policy**, not generic resource **mechanics**.

@@ -6,14 +6,8 @@ outside committed manifests.
 
 ## Current Registry Requirements
 
-- `moenarch-runtime-core` `0.2.0`
-- `moenarch-audio-analysis-speakers` `0.1.3`
-- `moenarch-audio-analysis-transcription` `0.1.12`
-
-The transcription requirement is registry-owned and has no committed path
-override. Version 0.1.12 contains the reusable Silero and pyannote VAD
-providers plus the observer, model-resolution/download, and cooperative
-cancellation APIs required by native-whisperx 0.1.14.
+The workspace `Cargo.toml` states the required `moenarch-*` versions. They are
+registry requirements without a committed path override.
 
 The prerequisite `moenarch-*` crates are published from the `rust-packages`
 repository in dependency order. Their package verification and publication are
