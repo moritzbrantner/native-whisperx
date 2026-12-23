@@ -90,9 +90,9 @@ pub(crate) fn runtime_speaker_library_status(
         return Ok(RuntimeSpeakerLibraryStatus::Disabled);
     }
 
-    let current_dir = std::env::current_dir()?;
-    let resolved =
-        crate::resolve_speaker_directory(&config.diarization.speaker_directory, &current_dir)?;
+    let resolved = crate::speaker_directory::resolve_active_speaker_directory(
+        &config.diarization.speaker_directory,
+    )?;
     let path = crate::speaker_directory::speaker_library_path(&resolved.path);
     match fs::read_to_string(&path) {
         Ok(json) => {

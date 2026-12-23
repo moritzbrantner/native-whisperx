@@ -12,6 +12,10 @@ use audio_analysis_transcription::{SileroVadOptions, SileroVadTranscriptionProvi
 
 use crate::config::{ConfigSelection, NativeWhisperxError, VadConfig, VadMethod};
 
+/// File names inside a model bundle that names no other file.
+pub(crate) const SILERO_VAD_MODEL_FILE: &str = "silero_vad.onnx";
+pub(crate) const PYANNOTE_SEGMENTATION_MODEL_FILE: &str = "segmentation.onnx";
+
 pub(crate) fn validate_native_silero_config(vad: &VadConfig) -> Result<(), NativeWhisperxError> {
     #[cfg(not(feature = "silero-vad"))]
     {
@@ -224,17 +228,11 @@ pub(crate) fn resolve_silero_model_path(vad: &VadConfig) -> Result<PathBuf, Nati
             "native Silero VAD requires --vad-model-bundle or VadConfig.model_bundle".to_string(),
         ));
     };
-    let path = if model_bundle.is_dir() {
-        model_bundle.join(vad.model_file.as_deref().unwrap_or("silero_vad.onnx"))
-    } else if model_bundle
-        .extension()
-        .and_then(|extension| extension.to_str())
-        == Some("onnx")
-    {
-        model_bundle.clone()
-    } else {
-        model_bundle.join(vad.model_file.as_deref().unwrap_or("silero_vad.onnx"))
-    };
+    let path = vad_model_path(
+        model_bundle,
+        vad.model_file.as_deref(),
+        SILERO_VAD_MODEL_FILE,
+    );
     if !path.is_file() {
         return Err(NativeWhisperxError::InvalidConfig(format!(
             "silero VAD model path `{}` does not exist or is not a file",
@@ -253,17 +251,11 @@ pub(crate) fn resolve_pyannote_vad_model_path(
             "native pyannote VAD requires --vad-model-bundle or VadConfig.model_bundle".to_string(),
         ));
     };
-    let path = if model_bundle.is_dir() {
-        model_bundle.join(vad.model_file.as_deref().unwrap_or("segmentation.onnx"))
-    } else if model_bundle
-        .extension()
-        .and_then(|extension| extension.to_str())
-        == Some("onnx")
-    {
-        model_bundle.clone()
-    } else {
-        model_bundle.join(vad.model_file.as_deref().unwrap_or("segmentation.onnx"))
-    };
+    let path = vad_model_path(
+        model_bundle,
+        vad.model_file.as_deref(),
+        PYANNOTE_SEGMENTATION_MODEL_FILE,
+    );
     if !path.is_file() {
         return Err(NativeWhisperxError::InvalidConfig(format!(
             "pyannote VAD model path `{}` does not exist or is not a file",
@@ -271,6 +263,18 @@ pub(crate) fn resolve_pyannote_vad_model_path(
         )));
     }
     Ok(path)
+}
+
+/// A bundle may be the ONNX file itself or a directory that contains it.
+#[cfg(any(feature = "silero-vad", feature = "pyannote-vad"))]
+fn vad_model_path(bundle: &Path, model_file: Option<&str>, default_file: &str) -> PathBuf {
+    let is_onnx_file =
+        !bundle.is_dir() && bundle.extension().and_then(|value| value.to_str()) == Some("onnx");
+    if is_onnx_file {
+        bundle.to_path_buf()
+    } else {
+        bundle.join(model_file.unwrap_or(default_file))
+    }
 }
 
 #[cfg(all(test, feature = "silero-vad"))]

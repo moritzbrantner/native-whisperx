@@ -189,9 +189,9 @@ fn inspect_speakers(config: &NativeWhisperxConfig, report: &mut WorkbenchPreflig
         return;
     }
     let library = (|| {
-        let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
-        let directory = crate::resolve_speaker_directory(&d.speaker_directory, &cwd)
-            .map_err(|error| error.to_string())?;
+        let directory =
+            crate::speaker_directory::resolve_active_speaker_directory(&d.speaker_directory)
+                .map_err(|error| error.to_string())?;
         let library = crate::speaker_directory::load_speaker_library_if_present(&directory.path)
             .map_err(|error| error.to_string())?;
         match library.and_then(|library| library.embedding_model().cloned()) {

@@ -12,6 +12,7 @@ use crate::config::{
     ParityFixtureCase, ParityFixtureSuite, ParityPreflightCaseReport, ParityPreflightReport,
     VadMethod,
 };
+use crate::native_vad::{PYANNOTE_SEGMENTATION_MODEL_FILE, SILERO_VAD_MODEL_FILE};
 
 pub fn run_parity_preflight(
     suite: ParityFixtureSuite,
@@ -231,8 +232,8 @@ pub fn run_parity_preflight(
                         .model_file
                         .as_deref()
                         .unwrap_or(match fixture.vad.method {
-                            VadMethod::Silero => "silero_vad.onnx",
-                            VadMethod::Pyannote => "segmentation.onnx",
+                            VadMethod::Silero => SILERO_VAD_MODEL_FILE,
+                            VadMethod::Pyannote => PYANNOTE_SEGMENTATION_MODEL_FILE,
                             VadMethod::Energy => "",
                         });
                 if model_bundle.is_dir() || fixture.vad.model_file.is_some() {
@@ -322,7 +323,7 @@ pub fn run_parity_preflight(
                         .diarization
                         .segmentation_model_file
                         .as_deref()
-                        .unwrap_or("segmentation.onnx"),
+                        .unwrap_or(PYANNOTE_SEGMENTATION_MODEL_FILE),
                 ),
                 (
                     "diarization embedding model",

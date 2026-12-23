@@ -31,6 +31,7 @@ pub use speaker_directory::{
 mod config;
 mod config_mapping;
 mod live;
+mod model_cache;
 mod native_media;
 mod native_vad;
 mod output;

@@ -61,9 +61,9 @@ pub(crate) fn save_draft_speakers_from_response(
         None
     };
 
-    let current_dir = std::env::current_dir()?;
-    let resolved =
-        crate::resolve_speaker_directory(&config.diarization.speaker_directory, &current_dir)?;
+    let resolved = crate::speaker_directory::resolve_active_speaker_directory(
+        &config.diarization.speaker_directory,
+    )?;
     let mut library = crate::speaker_directory::load_speaker_library_if_present(&resolved.path)?
         .unwrap_or_default();
     let existing_labels = library
@@ -235,8 +235,8 @@ fn is_transient_speaker_label(label: &str) -> bool {
 pub fn correct_speaker(
     request: SpeakerCorrectionRequest,
 ) -> Result<SpeakerCorrectionReport, NativeWhisperxError> {
-    let current_dir = std::env::current_dir()?;
-    let resolved = crate::resolve_speaker_directory(&request.speaker_directory, &current_dir)?;
+    let resolved =
+        crate::speaker_directory::resolve_active_speaker_directory(&request.speaker_directory)?;
     let ranges =
         speaker_correction_ranges(&request.transcript, &request.from_speaker, &request.ranges)?;
     let audio = LoadedAudio::mono_16khz_from_source(&map_input_source(&request.audio))

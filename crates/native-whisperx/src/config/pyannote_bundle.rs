@@ -5,9 +5,8 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::NativeWhisperxError;
-
 #[cfg(feature = "pyannote-vad")]
-const DEFAULT_SEGMENTATION_MODEL_FILE: &str = "segmentation.onnx";
+use crate::native_vad::PYANNOTE_SEGMENTATION_MODEL_FILE;
 
 /// Product-facing result from provider-owned pyannote VAD bundle inspection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -44,7 +43,7 @@ pub fn verify_pyannote_vad_bundle(
         use audio_analysis_transcription::{inspect_pyannote_vad_bundle, PyannoteVadOptions};
 
         let report = inspect_pyannote_vad_bundle(&PyannoteVadOptions {
-            model_path: bundle.join(DEFAULT_SEGMENTATION_MODEL_FILE),
+            model_path: bundle.join(PYANNOTE_SEGMENTATION_MODEL_FILE),
             input_name: None,
             output_name: None,
             onset: 0.5,
@@ -150,7 +149,7 @@ mod tests {
         assert_eq!(report.input_name, "waveform");
         assert_eq!(report.output_name.as_deref(), Some("scores"));
         fs::write(
-            bundle.path().join(DEFAULT_SEGMENTATION_MODEL_FILE),
+            bundle.path().join(PYANNOTE_SEGMENTATION_MODEL_FILE),
             b"corrupt",
         )
         .expect("corrupt model");
@@ -176,7 +175,8 @@ mod tests {
         assert!(error.contains("pinned revision is unsupported"));
 
         write_bundle(bundle.path());
-        fs::remove_file(bundle.path().join(DEFAULT_SEGMENTATION_MODEL_FILE)).expect("remove model");
+        fs::remove_file(bundle.path().join(PYANNOTE_SEGMENTATION_MODEL_FILE))
+            .expect("remove model");
         let error = verify_pyannote_vad_bundle(bundle.path())
             .expect_err("missing model should fail")
             .to_string();
@@ -185,7 +185,7 @@ mod tests {
 
     fn write_bundle(bundle: &Path) {
         let model = pyannote_model();
-        fs::write(bundle.join(DEFAULT_SEGMENTATION_MODEL_FILE), &model).expect("model");
+        fs::write(bundle.join(PYANNOTE_SEGMENTATION_MODEL_FILE), &model).expect("model");
         let manifest = serde_json::json!({
             "schemaVersion": 1,
             "kind": "pyannote-vad",
@@ -194,7 +194,7 @@ mod tests {
                 "revision": "e66f3d3b9eb0873085418a7b813d3b369bf160bb"
             },
             "files": {
-                DEFAULT_SEGMENTATION_MODEL_FILE: Sha256::digest(&model).iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+                PYANNOTE_SEGMENTATION_MODEL_FILE: Sha256::digest(&model).iter().map(|byte| format!("{byte:02x}")).collect::<String>()
             },
             "sampleRate": 16000,
             "tensorContract": {

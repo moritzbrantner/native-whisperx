@@ -244,6 +244,14 @@ pub enum SpeakerTraceStateStatus {
     Invalid,
 }
 
+/// Resolves a selection for this process: relative paths and the project-local
+/// Speaker Directory are looked up from its working directory.
+pub(crate) fn resolve_active_speaker_directory(
+    selection: &SpeakerDirectorySelection,
+) -> Result<ResolvedSpeakerDirectory, NativeWhisperxError> {
+    resolve_speaker_directory(selection, &std::env::current_dir()?)
+}
+
 pub fn resolve_speaker_directory(
     selection: &SpeakerDirectorySelection,
     current_dir: &Path,
@@ -325,8 +333,7 @@ pub fn list_speaker_profiles(
     selection: SpeakerDirectorySelection,
     include_drafts: bool,
 ) -> Result<Vec<SpeakerProfileSummary>, NativeWhisperxError> {
-    let current_dir = std::env::current_dir()?;
-    let resolved = resolve_speaker_directory(&selection, &current_dir)?;
+    let resolved = resolve_active_speaker_directory(&selection)?;
     let Some(library) = load_speaker_library_if_present(&resolved.path)? else {
         return Ok(Vec::new());
     };

@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::config::{NativeWhisperxError, TranslationConfig};
+use crate::model_cache::{hugging_face_hub_cache, model_dir_candidates};
 
 pub(crate) const REQUIRED_TRANSLATION_FILES: &[&str] = &[
     "config.json",
@@ -78,54 +79,35 @@ fn resolve_cached_translation_model(
     model_id: &str,
     model_dir: Option<&Path>,
 ) -> Option<TranslationBundlePaths> {
-    for root in hugging_face_cache_roots(model_dir) {
-        for candidate in hf_cache_candidates(&root, model_id) {
-            if let Ok(paths) = resolve_translation_bundle_paths(&candidate, "hugging-face-cache") {
-                return Some(paths);
-            }
-        }
-    }
-    None
+    first_translation_bundle(model_dir_candidates(&model_root(model_dir)?, model_id))
 }
 
+/// Like the cached lookup, but ignores a model lying directly in the root: a
+/// plan needs exactly `model_id`, and such a directory does not name its model.
 pub(crate) fn resolve_cached_planned_translation_model(
     model_id: &str,
     model_dir: Option<&Path>,
 ) -> Option<TranslationBundlePaths> {
-    for root in hugging_face_cache_roots(model_dir) {
-        for candidate in hf_cache_candidates(&root, model_id).into_iter().skip(1) {
-            if let Ok(paths) = resolve_translation_bundle_paths(&candidate, "hugging-face-cache") {
-                return Some(paths);
-            }
-        }
-    }
-    None
+    first_translation_bundle(
+        model_dir_candidates(&model_root(model_dir)?, model_id)
+            .into_iter()
+            .skip(1),
+    )
 }
 
-fn hugging_face_cache_roots(model_dir: Option<&Path>) -> Vec<PathBuf> {
-    if let Some(model_dir) = model_dir {
-        return vec![model_dir.to_path_buf()];
-    }
-    if let Some(home) = std::env::var_os("HF_HOME") {
-        return vec![PathBuf::from(home).join("hub")];
-    }
-    std::env::var_os("HOME")
-        .map(|home| vec![PathBuf::from(home).join(".cache/huggingface/hub")])
-        .unwrap_or_default()
-}
-
-fn hf_cache_candidates(root: &Path, model_id: &str) -> Vec<PathBuf> {
-    let mut candidates = vec![root.to_path_buf(), root.join(model_id.replace('/', "--"))];
-    let hf_repo_dir = root.join(format!("models--{}", model_id.replace('/', "--")));
-    if let Ok(snapshot) = fs::read_to_string(hf_repo_dir.join("refs/main")) {
-        candidates.push(hf_repo_dir.join("snapshots").join(snapshot.trim()));
-    }
-    if let Ok(entries) = fs::read_dir(hf_repo_dir.join("snapshots")) {
-        for entry in entries.flatten() {
-            candidates.push(entry.path());
-        }
-    }
+fn first_translation_bundle(
+    candidates: impl IntoIterator<Item = PathBuf>,
+) -> Option<TranslationBundlePaths> {
     candidates
+        .into_iter()
+        .find_map(|path| resolve_translation_bundle_paths(&path, "hugging-face-cache").ok())
+}
+
+/// An explicit `model_dir` replaces the shared Hugging Face cache.
+fn model_root(model_dir: Option<&Path>) -> Option<PathBuf> {
+    model_dir
+        .map(Path::to_path_buf)
+        .or_else(hugging_face_hub_cache)
 }
 
 fn resolve_translation_bundle_paths(
