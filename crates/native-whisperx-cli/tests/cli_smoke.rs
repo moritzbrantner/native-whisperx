@@ -7,6 +7,8 @@ use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as ProcessCommand, Stdio};
+#[cfg(unix)]
+use std::time::{Duration, Instant};
 
 const Q8_BUNDLE_FILES: [&str; 5] = [
     "config.json",
@@ -1734,6 +1736,66 @@ fn live_transcribe_emits_error_and_exits_nonzero_when_buffer_lag_exceeds_limit()
         events.last().expect("session ended")["reason"],
         serde_json::json!("error")
     );
+}
+
+/// Starts `live-transcribe` on a feed that never ends.
+#[cfg(unix)]
+fn live_transcribe_endless_feed(temp: &Path, extra_args: &[&str]) -> Child {
+    let ffmpeg = fake_ffmpeg_script(temp, 0.0, 0);
+    fs::write(&ffmpeg, "#!/bin/sh\nexec cat /dev/zero\n").expect("endless feed script");
+    ProcessCommand::new(assert_cmd::cargo::cargo_bin("native-whisperx"))
+        .args(["live-transcribe", "fake-live-source", "--ffmpeg-bin"])
+        .arg(&ffmpeg)
+        .args(["--__fake-live-asr-text", "hello world"])
+        .args(extra_args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("live-transcribe starts")
+}
+
+#[cfg(unix)]
+fn exits_within(child: &mut Child, limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        if child.try_wait().expect("child status").is_some() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+#[cfg(unix)]
+#[test]
+fn live_transcribe_stops_the_feed_after_an_error() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let mut child = ChildGuard(live_transcribe_endless_feed(
+        temp.path(),
+        &["--max-buffer-lag-seconds", "0.001"],
+    ));
+
+    assert!(
+        exits_within(&mut child.0, Duration::from_secs(30)),
+        "live-transcribe waits for a feed that never ends"
+    );
+    assert!(!child.0.wait().expect("exit status").success());
+}
+
+#[cfg(unix)]
+#[test]
+fn live_transcribe_stops_when_nobody_reads_its_events() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let mut child = ChildGuard(live_transcribe_endless_feed(temp.path(), &[]));
+    let mut events = BufReader::new(child.0.stdout.take().expect("piped stdout")).lines();
+    assert!(events.any(|line| line.expect("event").contains("\"partial\"")));
+    drop(events);
+
+    assert!(
+        exits_within(&mut child.0, Duration::from_secs(30)),
+        "live-transcribe keeps running without a reader"
+    );
+    assert!(!child.0.wait().expect("exit status").success());
 }
 
 #[test]

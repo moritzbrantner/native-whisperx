@@ -5,10 +5,11 @@ use std::io::Write;
 use std::process::Child;
 
 use native_whisperx::{
-    run_live_asr_window_with_observer, LiveAsrSegmentCandidate, LivePcmIngestionSession,
-    LivePcmWindow, LivePcmWindowProcessor, LiveSessionStarted, LiveTranscriptError,
-    LiveTranscriptEvent, LiveTranscriptionProgressObserver, LiveWindowProcessingError,
-    LiveWindowState, LiveWindowTranscriptObservation, LiveWindowingConfig, LIVE_PCM_SAMPLE_RATE,
+    run_live_asr_window_with_observer, CancellationHandle, LiveAsrSegmentCandidate,
+    LivePcmIngestionSession, LivePcmWindow, LivePcmWindowProcessor, LiveSessionStarted,
+    LiveTranscriptError, LiveTranscriptEvent, LiveTranscriptionProgressObserver,
+    LiveWindowProcessingError, LiveWindowState, LiveWindowTranscriptObservation,
+    LiveWindowingConfig, NoopLiveTranscriptionProgressObserver, LIVE_PCM_SAMPLE_RATE,
 };
 #[cfg(test)]
 use native_whisperx::{LiveSessionEndReason, LiveSessionEnded};
@@ -78,14 +79,37 @@ pub(crate) fn live_transcribe_command(args: LiveTranscribeArgs) -> anyhow::Resul
             return Err(error);
         }
     };
-    let report =
-        session.ingest_reader_with_event_sink(&mut pcm, processor.as_mut(), &mut |event| {
-            write_live_event(&mut stdout, event)
-                .map_err(|error| LiveWindowProcessingError::new(error.to_string()))
+    let cancellation = CancellationHandle::new();
+    let mut write_error = None;
+    let report = session.ingest_reader_with_control(
+        &mut pcm,
+        processor.as_mut(),
+        &mut |event| {
+            write_live_event(&mut stdout, event).map_err(|error| {
+                // Nobody receives the events any more, so end the session.
+                cancellation.cancel();
+                let reason = LiveWindowProcessingError::new(error.to_string());
+                write_error.get_or_insert(error);
+                reason
+            })
+        },
+        &mut NoopLiveTranscriptionProgressObserver,
+        &cancellation,
+    );
+    if write_error.is_some() || report.failed() {
+        // Reading stopped before the feed ended. FFmpeg would block on the full
+        // pipe, so waiting for it without stopping it would never return.
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(match write_error {
+            Some(error) => error.context("failed to write live transcript events"),
+            None => {
+                anyhow::anyhow!("live-transcribe failed; see JSONL error event for details")
+            }
         });
-    let ffmpeg_status = wait_for_ffmpeg(&mut child);
+    }
 
-    if let Err(error) = ffmpeg_status {
+    if let Err(error) = wait_for_ffmpeg(&mut child) {
         write_live_event(
             &mut stdout,
             &LiveTranscriptEvent::Error(LiveTranscriptError {
@@ -96,9 +120,6 @@ pub(crate) fn live_transcribe_command(args: LiveTranscribeArgs) -> anyhow::Resul
             }),
         )?;
         return Err(error);
-    }
-    if report.failed() {
-        anyhow::bail!("live-transcribe failed; see JSONL error event for details");
     }
 
     Ok(())
