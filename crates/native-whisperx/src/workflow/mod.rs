@@ -79,7 +79,11 @@ pub fn run_live_asr_window(
 /// Cancellation belongs to the surrounding live session so a cancellation
 /// request cannot interrupt this bounded model operation. The session observes
 /// the shared handle again after this function reaches its safe boundary.
+///
+/// Pass the same `models` for every window of a live session: only the first
+/// window then loads the model.
 pub fn run_live_asr_window_with_observer(
+    models: &mut TranscriptionSession,
     config: NativeWhisperxConfig,
     session_id: &str,
     window_index: usize,
@@ -94,17 +98,18 @@ pub fn run_live_asr_window_with_observer(
         window_index,
         observer,
     };
-    run_with_progress_observer(
-        request,
-        &config,
-        Some(NativeProgressContext {
-            observer: &mut bridge,
-            file_index: window_index,
-            task_tracker: &mut task_tracker,
-            cancellation: &cancellation,
-        }),
-    )
-    .map(|response| response.transcript)
+    models
+        .execute(
+            request,
+            &config,
+            Some(NativeProgressContext {
+                observer: &mut bridge,
+                file_index: window_index,
+                task_tracker: &mut task_tracker,
+                cancellation: &cancellation,
+            }),
+        )
+        .map(|response| response.transcript)
 }
 
 fn validate_live_asr_window_config(
