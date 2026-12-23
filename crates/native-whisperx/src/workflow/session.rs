@@ -1,7 +1,5 @@
 //! A transcription session that keeps loaded native models across runs.
 
-#[cfg(feature = "diarization")]
-use audio_analysis_transcription::TranscriptDiarizationProvider;
 use audio_analysis_transcription::{
     RequestConfiguredCandleWhisperTranscriber, TranscriptionPipelineRequest,
     TranscriptionPipelineResponse, TranscriptionProviderSelection, VoiceActivityDetector,
@@ -11,11 +9,10 @@ use crate::config::{
     AsrProvider, NativeWhisperxConfig, NativeWhisperxError, NativeWhisperxReport,
     SelectedMediaError, VadConfig,
 };
-use crate::config_mapping::{
-    build_native_request_config_for_workflow, build_native_vad_provider,
-    run_native_with_optional_alignment_and_progress,
-};
+use crate::config_mapping::build_native_request_config_for_workflow;
+use crate::native_vad::build_native_vad_provider;
 
+use super::execution::run_with_native_providers;
 use super::{
     run_one_with_control_selected, validate_product_provider, CancellationHandle,
     FiniteTranscriptionOutcome, NativeProgressContext, NoopTranscriptionProgressObserver,
@@ -147,31 +144,6 @@ impl TranscriptionSession {
             .as_mut()
             .expect("session VAD provider was just set");
 
-        #[cfg(feature = "diarization")]
-        {
-            let mut diarizer = crate::native_diarization_provider(config)?;
-            let diarization_provider = request
-                .diarization
-                .enabled
-                .then_some(&mut diarizer as &mut dyn TranscriptDiarizationProvider);
-            run_native_with_optional_alignment_and_progress(
-                request,
-                vad.as_mut(),
-                asr,
-                diarization_provider,
-                progress,
-            )
-        }
-
-        #[cfg(not(feature = "diarization"))]
-        {
-            run_native_with_optional_alignment_and_progress(
-                request,
-                vad.as_mut(),
-                asr,
-                None,
-                progress,
-            )
-        }
+        run_with_native_providers(request, config, vad.as_mut(), asr, progress)
     }
 }

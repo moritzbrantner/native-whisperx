@@ -347,3 +347,163 @@ impl Default for ParityTolerance {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parity_comparison_config_defaults_to_strict() {
+        let fixture_suite: ParityFixtureSuite = serde_json::from_str(
+            r#"{
+              "fixtures": [
+                {
+                  "name": "case",
+                  "input": "audio/input.wav"
+                }
+              ]
+            }"#,
+        )
+        .expect("fixture suite should parse");
+        let parity_config: ParityConfig =
+            serde_json::from_str(r#"{"input":"audio/input.wav"}"#).expect("config should parse");
+
+        assert_eq!(
+            fixture_suite.fixtures[0].comparison,
+            ParityComparisonConfig::default()
+        );
+        assert_eq!(parity_config.comparison, ParityComparisonConfig::default());
+    }
+
+    #[test]
+    fn parity_fixture_manifest_accepts_comparison_config() {
+        let fixture_suite: ParityFixtureSuite = serde_json::from_str(
+            r#"{
+              "fixtures": [
+                {
+                  "name": "case",
+                  "input": "audio/input.wav",
+                  "comparison": {
+                    "segmentTiming": false,
+                    "charContent": false
+                  }
+                }
+              ]
+            }"#,
+        )
+        .expect("fixture suite should parse");
+
+        assert!(!fixture_suite.fixtures[0].comparison.segment_timing);
+        assert!(!fixture_suite.fixtures[0].comparison.char_content);
+        assert!(fixture_suite.fixtures[0].comparison.word_timing);
+        assert!(fixture_suite.fixtures[0].comparison.char_count);
+    }
+
+    #[test]
+    fn parity_fixture_manifest_accepts_expected_target() {
+        let fixture_suite: ParityFixtureSuite = serde_json::from_str(
+            r#"{
+              "fixtures": [
+                {
+                  "name": "case",
+                  "input": "audio/input.wav",
+                  "expectedTarget": "whisperx"
+                }
+              ]
+            }"#,
+        )
+        .expect("fixture suite should parse");
+
+        assert_eq!(
+            fixture_suite.fixtures[0].expected_target,
+            ExpectedTranscriptTarget::Whisperx
+        );
+    }
+
+    #[test]
+    fn legacy_fixture_expected_target_defaults_to_native() {
+        let fixture_suite: ParityFixtureSuite = serde_json::from_str(
+            r#"{
+              "fixtures": [
+                {
+                  "name": "case",
+                  "input": "audio/input.wav"
+                }
+              ]
+            }"#,
+        )
+        .expect("fixture suite should parse");
+
+        assert_eq!(
+            fixture_suite.fixtures[0].expected_target,
+            ExpectedTranscriptTarget::Native
+        );
+    }
+
+    #[test]
+    fn parity_fixture_manifest_accepts_whisperx_diarization_config() {
+        let fixture_suite: ParityFixtureSuite = serde_json::from_str(
+            r#"{
+              "fixtures": [
+                {
+                  "name": "case",
+                  "input": "audio/input.wav",
+                  "diarization": {
+                    "enabled": true,
+                    "modelId": "native-spectral-speaker-baseline"
+                  },
+                  "whisperxDiarization": {
+                    "enabled": true,
+                    "modelId": "pyannote/speaker-diarization-community-1",
+                    "hfTokenEnv": "HF_TOKEN",
+                    "returnSpeakerEmbeddings": true
+                  }
+                }
+              ]
+            }"#,
+        )
+        .expect("fixture suite should parse");
+
+        let fixture = &fixture_suite.fixtures[0];
+        assert_eq!(
+            fixture.diarization.model_id,
+            "native-spectral-speaker-baseline"
+        );
+        let whisperx_diarization = fixture
+            .whisperx_diarization
+            .as_ref()
+            .expect("whisperx diarization config");
+        assert_eq!(
+            whisperx_diarization.model_id,
+            "pyannote/speaker-diarization-community-1"
+        );
+        assert_eq!(
+            whisperx_diarization.hf_token_env.as_deref(),
+            Some("HF_TOKEN")
+        );
+        assert!(whisperx_diarization.return_speaker_embeddings);
+    }
+
+    #[test]
+    fn parity_fixture_manifest_without_whisperx_diarization_keeps_shared_behavior() {
+        let fixture_suite: ParityFixtureSuite = serde_json::from_str(
+            r#"{
+              "fixtures": [
+                {
+                  "name": "case",
+                  "input": "audio/input.wav",
+                  "diarization": {
+                    "enabled": true,
+                    "modelId": "legacy-shared-model"
+                  }
+                }
+              ]
+            }"#,
+        )
+        .expect("fixture suite should parse");
+
+        let fixture = &fixture_suite.fixtures[0];
+        assert_eq!(fixture.diarization.model_id, "legacy-shared-model");
+        assert!(fixture.whisperx_diarization.is_none());
+    }
+}

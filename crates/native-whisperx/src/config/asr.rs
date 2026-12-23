@@ -198,3 +198,19 @@ impl Default for WhisperxOracleConfig {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_preference_accepts_metal_in_json_config() {
+        let asr: AsrConfig =
+            serde_json::from_value(serde_json::json!({ "device": "metal" })).unwrap();
+        assert_eq!(asr.device, DevicePreference::Metal);
+        assert_eq!(
+            serde_json::to_value(DevicePreference::Metal).unwrap(),
+            serde_json::json!("metal")
+        );
+    }
+}
