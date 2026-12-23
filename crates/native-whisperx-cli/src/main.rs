@@ -7,7 +7,7 @@ mod cmd;
 mod preflight;
 mod ui;
 
-use clap::{ArgAction, Parser, Subcommand};
+use clap::{ArgAction, CommandFactory, Parser, Subcommand};
 
 #[allow(unused_imports)]
 pub(crate) use args::{
@@ -67,7 +67,10 @@ enum Command {
 }
 
 fn main() -> anyhow::Result<()> {
-    let cli = Cli::parse_from(cmd::support::compatible_args());
+    let cli = Cli::parse_from(cmd::support::compatible_args(
+        std::env::args_os().collect(),
+        &Cli::command(),
+    ));
     if cli.python_version {
         println!(
             "native-whisperx {} (Rust runtime)",
