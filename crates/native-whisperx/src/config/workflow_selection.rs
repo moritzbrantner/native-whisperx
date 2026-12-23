@@ -108,6 +108,9 @@ pub fn resolve_automatic_workflow_selection(
             });
         } else {
             resolved.vad.method = VadMethod::Energy;
+            // The WhisperX onset is a speech probability. Energy VAD would read
+            // it as a loudness that ordinary speech never reaches.
+            resolved.vad.onset = None;
             decisions.push(AutomaticWorkflowSelectionDecision {
                 target: AutomaticWorkflowSelectionResource::Vad,
                 selection: ConfigSelection::Automatic,
@@ -367,6 +370,40 @@ mod tests {
                 && decision.selection == ConfigSelection::Automatic
                 && decision.source == ModelResourceSource::ExistingEnergyVad
         }));
+    }
+
+    #[test]
+    fn automatic_energy_fallback_does_not_use_the_speech_probability_as_loudness() {
+        let _hf_home_lock = HF_HOME_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let empty_torch_home = tempfile::tempdir().expect("empty Torch Hub cache");
+        let _env = EnvVarGuard::set("TORCH_HOME", empty_torch_home.path());
+        let selection = resolve_automatic_workflow_selection(&NativeWhisperxConfig {
+            input: InputSource::Path {
+                path: PathBuf::from("sample.wav"),
+            },
+            asr: AsrConfig::default(),
+            translation: TranslationConfig::default(),
+            vad: VadConfig {
+                selection: ConfigSelection::Automatic,
+                onset: Some(0.5),
+                ..VadConfig::default()
+            },
+            alignment: AlignmentConfig::default(),
+            diarization: DiarizationConfig::default(),
+            output: OutputConfig::default(),
+        })
+        .expect("selection should resolve");
+
+        assert_eq!(selection.config.vad.method, VadMethod::Energy);
+        let request =
+            crate::config_mapping::build_transcription_request_from_resolved_config_with_selected_media(
+                &selection.config,
+                None,
+            )
+            .expect("request");
+        assert_eq!(request.vad.detection.rms_threshold, 0.01);
     }
 
     #[cfg(feature = "pyannote-vad")]
