@@ -16,8 +16,8 @@ use media_core::TranscriptionContract;
 #[cfg(feature = "diarization")]
 use crate::config::is_pyannote_diarization_model;
 use crate::config::{
-    NativeWhisperxConfig, NativeWhisperxError, OutputConfig, SelectedMediaInput,
-    SpeakerCorrectionReport, SpeakerCorrectionRequest,
+    NativeWhisperxConfig, NativeWhisperxError, SelectedMediaInput, SpeakerCorrectionReport,
+    SpeakerCorrectionRequest,
 };
 use crate::config_mapping::map_input_source;
 #[cfg(feature = "diarization")]
@@ -473,12 +473,6 @@ fn current_unix_seconds_string() -> String {
     current_unix_seconds().to_string()
 }
 
-impl From<&NativeWhisperxConfig> for OutputConfig {
-    fn from(_value: &NativeWhisperxConfig) -> Self {
-        OutputConfig::default()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -486,7 +480,7 @@ mod tests {
     use crate::config::{
         AlignmentConfig, AsrConfig, DiarizationConfig, TranslationConfig, VadConfig,
     };
-    use crate::config::{InputSource, OutputFormat};
+    use crate::config::{InputSource, OutputConfig, OutputFormat};
     use crate::speaker_directory::{
         speaker_library_path, SpeakerCorrectionRange, SpeakerDirectoryScope,
         SpeakerDirectorySelection,

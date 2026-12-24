@@ -33,6 +33,8 @@ use audio_analysis_transcription::{TranscriptionPipelineRequest, TranscriptionPi
 #[cfg(feature = "translation")]
 use opus_mt::MarianSegmentTranslator;
 
+#[cfg(feature = "translation")]
+use crate::config::TranslationConfig;
 use crate::config::{NativeWhisperxConfig, NativeWhisperxError};
 #[cfg(any(feature = "translation", test))]
 use crate::transcript_contract::{translated_segment, TranscriptionContractExt};
@@ -47,6 +49,19 @@ pub fn import_whisperx_json(
 ) -> Result<media_core::TranscriptionContract, NativeWhisperxError> {
     audio_analysis_transcription::import_whisperx_json(bytes)
         .map_err(|error| NativeWhisperxError::Import(error.to_string()))
+}
+
+/// The model a run loads when the configuration names none.
+#[cfg(feature = "translation")]
+const DEFAULT_TRANSLATION_MODEL_ID: &str = "Helsinki-NLP/opus-mt-de-en";
+
+/// The model a run loads, and therefore the one progress events must name.
+#[cfg(feature = "translation")]
+fn translation_model_id(translation: &TranslationConfig) -> &str {
+    translation
+        .model_id
+        .as_deref()
+        .unwrap_or(DEFAULT_TRANSLATION_MODEL_ID)
 }
 
 #[cfg(feature = "translation")]
@@ -79,11 +94,7 @@ pub(crate) fn run_native_with_translation(
     });
     ensure_translation_active(cancellation)?;
     let translation_started = Instant::now();
-    let model_id = config
-        .translation
-        .model_id
-        .clone()
-        .unwrap_or_else(|| "Helsinki-NLP/opus-mt-en-de".to_string());
+    let model_id = translation_model_id(&config.translation).to_string();
     observer.observe(TranscriptionProgressEvent::ModelLoadStart {
         file_index,
         task: TranscriptionProgressTask::Translation,

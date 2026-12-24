@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::translation_model_id;
 use crate::config::{NativeWhisperxError, TranslationConfig};
 use crate::model_cache::{hugging_face_hub_cache, model_dir_candidates};
 
@@ -40,10 +41,7 @@ pub(crate) fn resolve_translation_bundle(
         return resolve_translation_bundle_paths(bundle, "explicit-bundle");
     }
 
-    let model_id = translation
-        .model_id
-        .as_deref()
-        .unwrap_or("Helsinki-NLP/opus-mt-de-en");
+    let model_id = translation_model_id(translation);
     if translation.model_cache_only {
         return resolve_cached_translation_model(model_id, translation.model_dir.as_deref())
             .ok_or_else(|| missing_translation_model_error(model_id, translation));
@@ -237,5 +235,27 @@ mod tests {
         assert_eq!(resolved.root, snapshot);
         assert_eq!(resolved.source, "hugging-face-cache");
         assert_eq!(resolved.weight_format, TranslationWeightFormat::Safetensors);
+    }
+
+    #[cfg(feature = "translation")]
+    #[test]
+    fn a_run_without_a_model_id_resolves_the_model_its_progress_names() {
+        let temp = tempfile::tempdir().unwrap();
+        let translation = TranslationConfig {
+            enabled: true,
+            model_id: None,
+            model_dir: Some(temp.path().to_path_buf()),
+            model_cache_only: true,
+            ..TranslationConfig::default()
+        };
+
+        let error = resolve_translation_bundle(&translation)
+            .expect_err("an empty cache must fail without downloading");
+
+        assert_eq!(
+            translation_model_id(&translation),
+            "Helsinki-NLP/opus-mt-de-en"
+        );
+        assert!(error.to_string().contains("Helsinki-NLP/opus-mt-de-en"));
     }
 }

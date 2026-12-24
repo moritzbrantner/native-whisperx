@@ -13,8 +13,8 @@ use super::opus_mt_bundle::{
     TranslationWeightFormat,
 };
 use super::{
-    legacy_pickle, SegmentTranslationProvider, SegmentTranslator, TranslationLeg,
-    TranslationModelError, TranslationRunOptions,
+    legacy_pickle, translation_model_id, SegmentTranslationProvider, SegmentTranslator,
+    TranslationLeg, TranslationModelError, TranslationRunOptions,
 };
 use crate::config::{
     DevicePreference, NativeOpusMtTranslationProviderConfig, NativeWhisperxConfig,
@@ -124,11 +124,7 @@ impl MarianVocabulary {
 
 impl MarianSegmentTranslator {
     pub(crate) fn from_config(config: &NativeWhisperxConfig) -> Result<Self, NativeWhisperxError> {
-        let model_id = config
-            .translation
-            .model_id
-            .clone()
-            .unwrap_or_else(|| "Helsinki-NLP/opus-mt-de-en".to_string());
+        let model_id = translation_model_id(&config.translation).to_string();
         let bundle = resolve_translation_bundle(&config.translation)?;
         Self::from_bundle(model_id, bundle, config.asr.device)
     }
