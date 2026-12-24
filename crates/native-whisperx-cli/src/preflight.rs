@@ -7,7 +7,7 @@ use clap::Args;
 use native_whisperx::{run_parity_preflight, ParityFixtureSuite};
 
 use crate::cmd::ensure_whisperx_compat_enabled;
-use crate::cmd::parity::smoke_root_or_arg;
+use crate::cmd::parity::{smoke_root_or_arg, DEFAULT_WHISPERX_COMMAND};
 use crate::cmd::support::absolute_from_cwd;
 
 #[derive(Debug, Args)]
@@ -18,7 +18,7 @@ pub(crate) struct ParityPreflightArgs {
     #[arg(
         long,
         visible_alias = "whisperx_command",
-        default_value = ".audio-tools/whisperx-venv/bin/whisperx"
+        default_value = DEFAULT_WHISPERX_COMMAND
     )]
     pub(crate) whisperx_command: PathBuf,
     #[arg(long = "model-dir", visible_alias = "model_dir")]

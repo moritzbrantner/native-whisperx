@@ -8,13 +8,7 @@ pub(crate) fn parity_fixtures_command(args: ParityFixturesArgs) -> anyhow::Resul
         .with_context(|| format!("failed to read {}", args.manifest.display()))?;
     let mut suite: ParityFixtureSuite = serde_json::from_slice(&bytes)
         .with_context(|| format!("failed to parse {}", args.manifest.display()))?;
-    let root = args
-        .root
-        .or_else(smoke_root_from_env_or_dotenv)
-        .with_context(|| {
-            "parity-fixtures requires --root, SMOKE_ROOT, or SMOKE_ROOT in .env for local audio, expected JSON, and model cache paths"
-        })?;
-    let root = absolute_from_cwd(root)?;
+    let root = smoke_root_or_arg(args.root, "parity-fixtures")?;
     let whisperx_command = args.whisperx_command.map(absolute_from_cwd).transpose()?;
     let output_dir = args.output_dir.map(absolute_from_cwd).transpose()?;
     let suite_report_path = output_dir
@@ -42,7 +36,13 @@ pub(crate) fn parity_fixtures_command(args: ParityFixturesArgs) -> anyhow::Resul
         if let Some(output_dir) = &output_dir {
             fixture.output.output_dir = Some(output_dir.join(&fixture.name));
         }
-        apply_fixture_model_options(fixture, model_dir.as_deref(), args.model_cache_only);
+        apply_model_options(
+            &mut fixture.native_asr,
+            &mut fixture.alignment,
+            &mut fixture.translation,
+            model_dir.as_deref(),
+            args.model_cache_only,
+        );
     }
 
     let report = run_parity_fixture_suite_with_progress(
@@ -137,111 +137,21 @@ pub(super) fn run_single_parity_fixture_case(
     let Some(timeout) = case_timeout else {
         return run_single_parity_fixture_case_now(fixture, root);
     };
-    if timeout.is_zero() {
-        let error = format!(
-            "parity fixture case `{name}` exceeded timeout of {}",
-            format_duration(timeout)
-        );
-        return Ok(failed_parity_fixture_case(name, gating, error));
-    }
-
-    let temp_prefix = parity_case_temp_prefix(&name);
-    let fixture_path = temp_prefix.with_extension("fixture.json");
-    let report_path = temp_prefix.with_extension("report.json");
-    fs::write(&fixture_path, serde_json::to_vec(&fixture)?)?;
-
-    let result =
-        run_single_parity_fixture_case_child(&fixture_path, &root, &report_path, &fixture, timeout)
-            .and_then(|status| {
-                if !status.success() {
-                    let error =
-                        format!("parity fixture case `{name}` worker exited with status {status}");
-                    return Ok(failed_parity_fixture_case(name.clone(), gating, error));
-                }
-                let bytes = fs::read(&report_path).with_context(|| {
-                    format!(
-                        "parity fixture case `{name}` worker did not write {}",
-                        report_path.display()
-                    )
-                })?;
-                serde_json::from_slice::<ParityFixtureCaseReport>(&bytes)
-                    .map_err(anyhow::Error::from)
-            });
-
-    let _ = fs::remove_file(&fixture_path);
-    let _ = fs::remove_file(&report_path);
-
-    match result {
-        Ok(case) => Ok(case),
-        Err(error) if is_timeout_error(&error.to_string()) => {
-            Ok(failed_parity_fixture_case(name, gating, error.to_string()))
-        }
-        Err(error) => Err(error),
-    }
-}
-
-pub(super) fn run_single_parity_fixture_case_child(
-    fixture_path: &Path,
-    root: &Path,
-    report_path: &Path,
-    fixture: &ParityFixtureCase,
-    timeout: Duration,
-) -> anyhow::Result<ExitStatus> {
-    let mut command = ProcessCommand::new(std::env::current_exe()?);
-    command
-        .arg("__parity-fixture-case")
-        .arg("--fixture")
-        .arg(fixture_path)
-        .arg("--root")
-        .arg(root)
-        .arg("--report")
-        .arg(report_path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if let Some(ort_dylib_path) = inferred_ort_dylib_path(fixture) {
-        command.env("ORT_DYLIB_PATH", ort_dylib_path);
-    }
-    let mut child = command
-        .spawn()
-        .with_context(|| "failed to spawn parity fixture case worker")?;
-
-    let start = Instant::now();
-    loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(status);
-        }
-        if start.elapsed() >= timeout {
-            let _ = child.kill();
-            let _ = child.wait();
-            anyhow::bail!(
-                "parity fixture case worker exceeded timeout of {}",
-                format_duration(timeout)
-            );
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-}
-
-pub(super) fn parity_case_temp_prefix(case_name: &str) -> PathBuf {
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    let safe_name = case_name
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
-                ch
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>();
-    std::env::temp_dir().join(format!(
-        "native-whisperx-parity-{safe_name}-{}-{millis}",
-        std::process::id()
-    ))
+    let worker = CaseWorker {
+        subcommand: "__parity-fixture-case",
+        kind: "parity fixture case",
+        case_name: &name,
+        args: vec!["--root".into(), root.into()],
+        ort_dylib_path: inferred_ort_dylib_path(
+            &fixture.vad,
+            &fixture.diarization,
+            &fixture.whisperx,
+        ),
+        timeout,
+    };
+    Ok(worker.run(&fixture)?.unwrap_or_else(|failure| {
+        failed_parity_fixture_case(name.clone(), gating, failure.message)
+    }))
 }
 
 pub(super) fn run_single_parity_fixture_case_now(

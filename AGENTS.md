@@ -1,40 +1,42 @@
 # Agent Instructions
 
-## Required Reading
+## Read first
 
-- `CONTEXT.md`
-- `docs/architecture.md`
-- Relevant ADRs under `docs/adr/`
-- `docs/source-development.md` for unreleased cross-repository dependency work
-- `docs/agents/source-first-ticket-rule.md` when an older issue mentions publication or forbids source overrides
-- The assigned GitHub issue or PRD
-- Nearby tests for the behavior being changed
+- `CONTEXT.md`: use its terms, including the parity terms ([how](docs/agents/domain.md)).
+- `docs/architecture.md` with its [module map](docs/architecture.md#module-map), and the ADRs in `docs/adr/` for the area you change.
+- The assigned GitHub issue or PRD and the tests next to the behavior you change.
+- `docs/agents/tdd-workflow.md` for substantial or TDD-oriented work.
 
-## Working Rules
+## Boundaries
 
-- Preserve existing parity terminology from `CONTEXT.md`.
-- Treat `native-whisperx` as permanently composition-only. If a capability would still make sense in a Rust transcription application without Native WhisperX product semantics, implement it in its canonical upstream owner and consume it here through source mode when needed.
-- Do not use this repository as a proving ground for reusable provider/runtime implementations. ADR 0015 supersedes ADR 0006's temporary implement-here-first exception.
-- Keep `NativeWhisperxConfig`, product reports, progress events, outcomes, and programmatically meaningful errors product-owned. Do not newly expose upstream execution/media/provider DTOs through public re-exports or embedded response/error types unless they are canonical cross-project domain contracts such as `TranscriptionContract`.
-- Provider choices and Cargo features exposed by Native WhisperX must represent user-visible capabilities or meaningful tradeoffs, not incidental backend technology.
-- Keep Automatic Workflow Selection narrow and capability-specific. Do not introduce a generic planner, scoring engine, capability graph, or provider-negotiation framework without an explicit architecture decision.
-- Python WhisperX product runtime delegation is retired. Do not add silent, automatic, or manual Python product fallback; Python remains acceptable only as an explicit parity oracle/reference/golden source under non-default `whisperx-compat` (ADR 0016).
-- Track the latest WhisperX release as the Upstream Target while keeping deterministic gating on the newest Verified Compatibility Baseline until reconciliation passes.
-- Prefer small, behavior-focused changes.
-- Do not revert unrelated dirty files.
+The linked document owns each rule.
+
+- **Composition only.** A capability that makes sense without Native WhisperX semantics goes to its upstream owner, not here, not even as a first draft ([ADR 0015](docs/adr/0015-composition-only-product-boundary.md)).
+- **Product-owned API.** Do not newly expose upstream execution, media, or provider types in config, reports, progress, outcomes, or errors. Canonical cross-project contracts such as `TranscriptionContract` are the exception ([API boundary](docs/architecture.md#public-api-boundary)).
+- **Providers and Cargo features** stand for user-visible capabilities or meaningful tradeoffs, not backend technology ([features](docs/architecture.md#feature-flags-and-defaults)).
+- **Automatic Workflow Selection** stays narrow and capability-specific. A generic planner, scoring engine, capability graph, or provider negotiation needs an explicit architecture decision ([ownership](docs/architecture.md#native-whisperx-ownership)).
+- **Python WhisperX** is only a parity oracle behind the non-default `whisperx-compat` feature, never a silent, automatic, or manual product fallback ([ADR 0016](docs/adr/0016-python-whisperx-is-an-explicit-oracle-only.md)).
+- **WhisperX versions.** Track the latest release; gate on the Verified Compatibility Baseline until reconciliation passes ([moving target](docs/architecture.md#moving-whisperx-target)).
+- **No new crate** without an independent-versioning reason ([extraction rule](docs/architecture.md#extraction-rule)).
+
+## Working rules
+
+- Keep changes small and behavior-focused. Do not revert unrelated dirty files.
 - For bugs, reproduce the failing behavior before fixing where practical.
-- Run the narrowest meaningful check first, then broader checks before handoff when feasible.
-- Use source development mode when a Native WhisperX task needs unreleased audio, NLP, or foundation changes.
-- Source development is local-workspace owned: prepare the required sibling repository/worktree at the exact pinned revision before activating source mode. Do not add private-repository tokens or authenticated Git fallback to make hosted CI reproduce that workspace.
-- Do not publish crates or start a release train merely to unblock feature work.
-- Repository-level source-development policy supersedes older ticket wording that made publication a prerequisite for implementation; reconcile stale ticket constraints instead of following them.
-- Keep a normal task to Native WhisperX plus at most two upstream repositories unless broader migration scope was explicitly assigned.
-- Do not create a new crate without an independent-versioning reason.
-- Registry-only dependency verification is a release gate, not a prerequisite for source-mode implementation evidence.
+- Run the narrowest meaningful check first, then the broader ones before handoff when feasible:
 
-## Domain and TDD guides
+```bash
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo test --workspace --no-default-features
+python3 scripts/check-product-boundary.py
+```
 
-- Domain context: `docs/agents/domain.md`
-- TDD workflow: `docs/agents/tdd-workflow.md`
+## Unreleased upstream changes
 
-Substantial or TDD-oriented implementation work should follow `docs/agents/tdd-workflow.md`.
+Use source mode ([`docs/source-development.md`](docs/source-development.md)) with sibling checkouts at the exact pinned revisions.
+
+- Do not publish crates to unblock feature work; registry-only verification is a release gate. Older tickets that say otherwise are superseded: reconcile them ([rule](docs/agents/source-first-ticket-rule.md)).
+- Do not add private-repository tokens or authenticated Git fallback for hosted CI.
+- Touch at most two upstream repositories unless broader migration scope was assigned.

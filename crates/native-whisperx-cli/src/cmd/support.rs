@@ -13,43 +13,15 @@ use crate::{
     CliSpeakerDirectoryScope, CliTask, SpeakerDirectoryArgs,
 };
 
-pub(crate) fn compatible_args() -> Vec<OsString> {
-    let args = std::env::args_os().collect::<Vec<_>>();
+/// Lets `native-whisperx audio.wav` mean `native-whisperx transcribe audio.wav`.
+pub(crate) fn compatible_args(mut args: Vec<OsString>, cli: &clap::Command) -> Vec<OsString> {
     let Some(first_arg) = args.get(1).and_then(|arg| arg.to_str()) else {
         return args;
     };
-    if first_arg.starts_with('-') || is_native_subcommand(first_arg) {
-        return args;
+    if !first_arg.starts_with('-') && cli.find_subcommand(first_arg).is_none() {
+        args.insert(1, "transcribe".into());
     }
-
-    let mut normalized = Vec::with_capacity(args.len() + 1);
-    normalized.push(args[0].clone());
-    normalized.push(OsString::from("transcribe"));
-    normalized.extend(args.into_iter().skip(1));
-    normalized
-}
-
-fn is_native_subcommand(value: &str) -> bool {
-    matches!(
-        value,
-        "transcribe"
-            | "serve"
-            | "live-transcribe"
-            | "import-whisperx"
-            | "speakers"
-            | "workbench"
-            | "inspect-models"
-            | "bundle-verify"
-            | "parity"
-            | "parity-fixtures"
-            | "parity-bench"
-            | "parity-bench-summary"
-            | "parity-summary"
-            | "parity-preflight"
-            | "parity-goldens"
-            | "__parity-fixture-case"
-            | "__parity-bench-case"
-    )
+    args
 }
 
 pub(crate) fn resolve_cli_path_with_root(path: PathBuf, root: &Path) -> PathBuf {
@@ -198,6 +170,30 @@ impl From<CliAlignmentInterpolationMethod> for AlignmentInterpolationMethod {
             CliAlignmentInterpolationMethod::Nearest => Self::Nearest,
             CliAlignmentInterpolationMethod::Linear => Self::Linear,
             CliAlignmentInterpolationMethod::Ignore => Self::Ignore,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::*;
+
+    #[test]
+    fn inputs_become_transcribe_arguments_and_every_subcommand_stays() {
+        let cli = crate::Cli::command();
+        let compatible =
+            |arg: &str| compatible_args(vec!["native-whisperx".into(), arg.into()], &cli);
+
+        assert_eq!(
+            compatible("audio.wav"),
+            ["native-whisperx", "transcribe", "audio.wav"]
+        );
+        assert_eq!(compatible("--help"), ["native-whisperx", "--help"]);
+        for subcommand in cli.get_subcommands() {
+            let name = subcommand.get_name();
+            assert_eq!(compatible(name), ["native-whisperx", name]);
         }
     }
 }

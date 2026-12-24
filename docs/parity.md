@@ -10,14 +10,9 @@ Upstream Target. As of 2026-09-16 both are 3.8.6.
 ## Product/runtime boundary
 
 The normal product path is native Rust. There is no silent Python fallback.
-`whisperx-compat` is non-default and currently has two explicit roles:
-
-1. parity/preflight/golden tooling;
-2. an explicitly selected external WhisperX compatibility provider.
-
-Issue #252 removes role 2 after the native acceptance program closes. Role 1
-remains because Python WhisperX is the reference implementation used to produce
-and compare compatibility evidence.
+The non-default `whisperx-compat` feature enables parity, preflight, and golden
+tooling only. Python WhisperX remains the reference implementation used to
+produce and compare compatibility evidence; see ADR 0016.
 
 ## Evidence classes
 
@@ -138,14 +133,13 @@ local file finishes locally, valid timed segments are rendered, and the existing
 Native JSON/TXT/SRT/WebVTT projection controls are available. Its downloadable
 JSON records check/runtime metadata but not transcript contents or audio bytes.
 
-#272 remains open until a WebGPU-capable browser produces a passing acceptance
-record from a real local spoken-audio run.
+#272 holds the passing acceptance record from 2026-09-20: Chrome 153 on a
+physical NVIDIA adapter, with a real local spoken-audio file transcribed without
+a server or CPU fallback.
 
 ## Status sources
 
 - [`parity-matrix.md`](./parity-matrix.md) is the current capability/evidence
   matrix.
-- [`parity-worklist.md`](./parity-worklist.md) contains only unfinished closure
-  work; completed historical rows do not stay in the worklist.
 - [`benchmark-evidence.md`](./benchmark-evidence.md) defines benchmark handling.
 - [`architecture.md`](./architecture.md) and ADR 0015 define ownership.

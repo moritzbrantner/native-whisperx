@@ -2,13 +2,15 @@
 
 use super::*;
 use clap::Args;
-use native_whisperx::{verify_pyannote_diarization_bundle, verify_pyannote_vad_bundle};
+use native_whisperx::{
+    verify_pyannote_diarization_bundle, verify_pyannote_vad_bundle, AlignmentConfig,
+};
 
 #[derive(Debug, Args)]
 pub(crate) struct InspectModelsArgs {
     #[arg(long, visible_alias = "whisper_bundle")]
     pub(crate) whisper_bundle: Option<PathBuf>,
-    #[arg(long, default_value = "small")]
+    #[arg(long, default_value_t = AsrConfig::default().model_id)]
     pub(crate) model: String,
     #[arg(long, value_enum, default_value_t = CliDevicePreference::Auto)]
     pub(crate) device: CliDevicePreference,
@@ -21,7 +23,7 @@ pub(crate) struct InspectModelsArgs {
     #[arg(
         long = "align-model",
         visible_alias = "align_model",
-        default_value = "facebook/wav2vec2-base-960h"
+        default_value_t = AlignmentConfig::default().model_id
     )]
     pub(crate) alignment_model: String,
     #[arg(long = "model-dir", visible_alias = "model_dir")]
@@ -45,7 +47,7 @@ pub(crate) struct InspectModelsArgs {
     #[arg(
         long = "translation-max-new-tokens",
         visible_alias = "translation_max_new_tokens",
-        default_value_t = 256
+        default_value_t = TranslationConfig::default().max_new_tokens
     )]
     pub(crate) translation_max_new_tokens: usize,
     #[arg(long = "interpolate-method", visible_alias = "interpolate_method", value_enum, default_value_t = CliAlignmentInterpolationMethod::Nearest)]

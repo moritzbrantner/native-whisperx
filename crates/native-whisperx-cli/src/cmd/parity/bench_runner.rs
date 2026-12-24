@@ -10,7 +10,6 @@ pub(crate) fn parity_bench_case_command(args: ParityBenchCaseArgs) -> anyhow::Re
         .with_context(|| format!("failed to read {}", args.fixture.display()))?;
     let fixture: ParityFixtureCase = serde_json::from_slice(&bytes)
         .with_context(|| format!("failed to parse {}", args.fixture.display()))?;
-    set_ort_dylib_path_from_fixture_if_missing(&fixture);
     let options = BenchRunOptions {
         iterations: args.iterations,
         warmups: args.warmups,
@@ -34,7 +33,6 @@ pub(crate) fn parity_bench_multi_input_case_command(
         .with_context(|| format!("failed to read {}", args.fixture.display()))?;
     let fixture: ParityMultiInputFixtureCase = serde_json::from_slice(&bytes)
         .with_context(|| format!("failed to parse {}", args.fixture.display()))?;
-    set_ort_dylib_path_from_multi_input_fixture_if_missing(&fixture);
     let options = BenchRunOptions {
         iterations: args.iterations,
         warmups: args.warmups,
@@ -55,6 +53,21 @@ pub(super) struct BenchRunOptions {
     pub(super) native_only: bool,
 }
 
+impl BenchRunOptions {
+    fn worker_args(self) -> Vec<OsString> {
+        let mut args = vec![
+            "--iterations".into(),
+            self.iterations.to_string().into(),
+            "--warmups".into(),
+            self.warmups.to_string().into(),
+        ];
+        if self.native_only {
+            args.push("--native-only".into());
+        }
+        args
+    }
+}
+
 pub(super) fn run_parity_bench_case_with_timeout(
     fixture: &ParityFixtureCase,
     options: BenchRunOptions,
@@ -63,107 +76,21 @@ pub(super) fn run_parity_bench_case_with_timeout(
     let Some(timeout) = timeout else {
         return run_parity_bench_case(fixture, options);
     };
-    if timeout.is_zero() {
-        return Ok(failed_parity_bench_case(
-            fixture,
-            options,
-            true,
-            format!(
-                "parity benchmark case `{}` exceeded timeout of {}",
-                fixture.name,
-                format_duration(timeout)
-            ),
-        ));
-    }
-
-    let temp_prefix = parity_case_temp_prefix(&fixture.name);
-    let fixture_path = temp_prefix.with_extension("bench-fixture.json");
-    let report_path = temp_prefix.with_extension("bench-report.json");
-    fs::write(&fixture_path, serde_json::to_vec(fixture)?)?;
-
-    let result =
-        run_parity_bench_case_child(&fixture_path, &report_path, fixture, options, timeout)
-            .and_then(|status| {
-                if !status.success() {
-                    return Ok(failed_parity_bench_case(
-                        fixture,
-                        options,
-                        false,
-                        format!(
-                            "parity benchmark case `{}` worker exited with status {status}",
-                            fixture.name
-                        ),
-                    ));
-                }
-                let bytes = fs::read(&report_path).with_context(|| {
-                    format!(
-                        "parity benchmark case `{}` worker did not write {}",
-                        fixture.name,
-                        report_path.display()
-                    )
-                })?;
-                serde_json::from_slice::<serde_json::Value>(&bytes).map_err(anyhow::Error::from)
-            });
-
-    let _ = fs::remove_file(&fixture_path);
-    let _ = fs::remove_file(&report_path);
-
-    match result {
-        Ok(case) => Ok(case),
-        Err(error) if is_timeout_error(&error.to_string()) => Ok(failed_parity_bench_case(
-            fixture,
-            options,
-            true,
-            error.to_string(),
-        )),
-        Err(error) => Err(error),
-    }
-}
-
-pub(super) fn run_parity_bench_case_child(
-    fixture_path: &Path,
-    report_path: &Path,
-    fixture: &ParityFixtureCase,
-    options: BenchRunOptions,
-    timeout: Duration,
-) -> anyhow::Result<ExitStatus> {
-    let mut command = ProcessCommand::new(std::env::current_exe()?);
-    command
-        .arg("__parity-bench-case")
-        .arg("--fixture")
-        .arg(fixture_path)
-        .arg("--report")
-        .arg(report_path)
-        .arg("--iterations")
-        .arg(options.iterations.to_string())
-        .arg("--warmups")
-        .arg(options.warmups.to_string())
-        .args(options.native_only.then_some("--native-only"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if let Some(ort_dylib_path) = inferred_ort_dylib_path(fixture) {
-        command.env("ORT_DYLIB_PATH", ort_dylib_path);
-    }
-    let mut child = command
-        .spawn()
-        .with_context(|| "failed to spawn parity benchmark case worker")?;
-
-    let start = Instant::now();
-    loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(status);
-        }
-        if start.elapsed() >= timeout {
-            let _ = child.kill();
-            let _ = child.wait();
-            anyhow::bail!(
-                "parity benchmark case worker exceeded timeout of {}",
-                format_duration(timeout)
-            );
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    let worker = CaseWorker {
+        subcommand: "__parity-bench-case",
+        kind: "parity benchmark case",
+        case_name: &fixture.name,
+        args: options.worker_args(),
+        ort_dylib_path: inferred_ort_dylib_path(
+            &fixture.vad,
+            &fixture.diarization,
+            &fixture.whisperx,
+        ),
+        timeout,
+    };
+    Ok(worker.run(fixture)?.unwrap_or_else(|failure| {
+        failed_parity_bench_case(fixture, options, failure.timed_out, failure.message)
+    }))
 }
 
 pub(super) fn run_parity_bench_multi_input_case_with_timeout(
@@ -174,115 +101,21 @@ pub(super) fn run_parity_bench_multi_input_case_with_timeout(
     let Some(timeout) = timeout else {
         return run_parity_bench_multi_input_case(fixture, options);
     };
-    if timeout.is_zero() {
-        return Ok(failed_parity_bench_multi_input_case(
-            fixture,
-            options,
-            true,
-            format!(
-                "parity benchmark multi-input case `{}` exceeded timeout of {}",
-                fixture.name,
-                format_duration(timeout)
-            ),
-        ));
-    }
-
-    let temp_prefix = parity_case_temp_prefix(&fixture.name);
-    let fixture_path = temp_prefix.with_extension("bench-multi-input-fixture.json");
-    let report_path = temp_prefix.with_extension("bench-multi-input-report.json");
-    fs::write(&fixture_path, serde_json::to_vec(fixture)?)?;
-
-    let result = run_parity_bench_multi_input_case_child(
-        &fixture_path,
-        &report_path,
-        fixture,
-        options,
-        timeout,
-    )
-    .and_then(|status| {
-        if !status.success() {
-            return Ok(failed_parity_bench_multi_input_case(
-                fixture,
-                options,
-                false,
-                format!(
-                    "parity benchmark multi-input case `{}` worker exited with status {status}",
-                    fixture.name
-                ),
-            ));
-        }
-        let bytes = fs::read(&report_path).with_context(|| {
-            format!(
-                "parity benchmark multi-input case `{}` worker did not write {}",
-                fixture.name,
-                report_path.display()
-            )
-        })?;
-        serde_json::from_slice::<serde_json::Value>(&bytes).map_err(anyhow::Error::from)
-    });
-
-    let _ = fs::remove_file(&fixture_path);
-    let _ = fs::remove_file(&report_path);
-
-    match result {
-        Ok(case) => Ok(case),
-        Err(error) if is_timeout_error(&error.to_string()) => Ok(
-            failed_parity_bench_multi_input_case(fixture, options, true, error.to_string()),
-        ),
-        Err(error) => Err(error),
-    }
-}
-
-pub(super) fn run_parity_bench_multi_input_case_child(
-    fixture_path: &Path,
-    report_path: &Path,
-    fixture: &ParityMultiInputFixtureCase,
-    options: BenchRunOptions,
-    timeout: Duration,
-) -> anyhow::Result<ExitStatus> {
-    let mut command = ProcessCommand::new(std::env::current_exe()?);
-    command
-        .arg("__parity-bench-multi-input-case")
-        .arg("--fixture")
-        .arg(fixture_path)
-        .arg("--report")
-        .arg(report_path)
-        .arg("--iterations")
-        .arg(options.iterations.to_string())
-        .arg("--warmups")
-        .arg(options.warmups.to_string())
-        .args(options.native_only.then_some("--native-only"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if std::env::var_os("ORT_DYLIB_PATH").is_none() {
-        if let Some(ort_dylib_path) = inferred_ort_dylib_path_from_parts(
+    let worker = CaseWorker {
+        subcommand: "__parity-bench-multi-input-case",
+        kind: "parity benchmark multi-input case",
+        case_name: &fixture.name,
+        args: options.worker_args(),
+        ort_dylib_path: inferred_ort_dylib_path(
             &fixture.vad,
             &fixture.diarization,
             &fixture.whisperx,
-        ) {
-            command.env("ORT_DYLIB_PATH", ort_dylib_path);
-        }
-    }
-    let mut child = command
-        .spawn()
-        .with_context(|| "failed to spawn parity benchmark multi-input case worker")?;
-
-    let start = Instant::now();
-    loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(status);
-        }
-        if start.elapsed() >= timeout {
-            let _ = child.kill();
-            let _ = child.wait();
-            anyhow::bail!(
-                "parity benchmark multi-input case worker exceeded timeout of {}",
-                format_duration(timeout)
-            );
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
+        ),
+        timeout,
+    };
+    Ok(worker.run(fixture)?.unwrap_or_else(|failure| {
+        failed_parity_bench_multi_input_case(fixture, options, failure.timed_out, failure.message)
+    }))
 }
 
 pub(super) fn run_parity_bench_case(
