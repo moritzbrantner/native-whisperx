@@ -3,26 +3,53 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="Transcribe local audio, add anonymous speaker labels and translate in your browser.">
-    <title>Transcribe · native-whisperx</title>
+    <title>Workbench · native-whisperx</title>
+    <meta name="description" content="Transcribe a recording in your browser, add word times, speaker labels and translation, or build the command for the installed native-whisperx program.">
+    <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+    <link rel="canonical" href="https://moritzbrantner.github.io/native-whisperx/workbench.html">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="native-whisperx">
+    <meta property="og:title" content="Transcribe a recording in your browser · native-whisperx">
+    <meta property="og:description" content="Speech to timed text on your own device. The audio is never uploaded.">
+    <meta property="og:url" content="https://moritzbrantner.github.io/native-whisperx/workbench.html">
+    <meta property="og:image" content="https://moritzbrantner.github.io/native-whisperx/assets/social-preview.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="native-whisperx: speech to timed text on your own machine">
+    <meta name="twitter:card" content="summary_large_image">
     <link rel="stylesheet" href="assets/site.css">
     <link rel="stylesheet" href="workbench.css">
   </head>
   <body>
     <header class="site-header">
       <nav class="nav" aria-label="Main navigation">
-        <a class="brand" href="index.html">native-whisperx</a>
-        <a href="https://github.com/moritzbrantner/native-whisperx#local-workbench">Local app &amp; installation</a>
+        <a class="brand" href="index.html" aria-label="native-whisperx home">
+          <span class="brand-mark" aria-hidden="true">nw</span>
+          <span>native-whisperx</span>
+        </a>
+        <div class="nav-links">
+          <a href="index.html">Overview</a>
+          <a href="#native-workflow">Command</a>
+          <a href="index.html#docs">Docs</a>
+          <a href="https://github.com/moritzbrantner/native-whisperx">Source</a>
+        </div>
       </nav>
     </header>
     <main id="browser-preview" class="workbench-main">
-      <h1 class="visually-hidden">Browser transcription</h1>
+      <h1 class="visually-hidden">Transcribe a recording in your browser</h1>
+      <div id="webgpu-notice" class="notice" role="status" hidden>
+        <strong>This browser cannot transcribe here.</strong>
+        <p id="webgpu-notice-reason"></p>
+        <p>You can still <a href="#native-workflow">build a command for the installed program</a>, which does not need WebGPU.</p>
+      </div>
       <div class="browser-grid">
         <section class="controls-panel" aria-label="Audio and tasks">
           <div id="drop-zone" class="drop-zone">
-            <input id="audio-file" class="visually-hidden" type="file" aria-label="Audio file" accept="audio/*,.wav,.mp3,.m4a,.aac,.flac,.ogg,.opus,.webm">
+            <input id="audio-file" class="visually-hidden" type="file" tabindex="-1" aria-label="Audio file" accept="audio/*,.wav,.mp3,.m4a,.aac,.flac,.ogg,.opus,.webm">
             <button id="choose-file" class="button button-primary" type="button">Choose audio file</button>
             <span>or drop audio here</span>
+            <button id="use-sample" class="button" type="button">Use the sample clip</button>
+            <small>Sample: Kennedy, 1961, 11 seconds, English.</small>
             <small>Audio stays on this device.</small>
           </div>
           <div id="selected-file" class="selected-file" hidden>
@@ -33,7 +60,7 @@
             <legend>Tasks</legend>
             <label class="stage-toggle">
               <input type="checkbox" checked disabled>
-              <span><strong>Transcribe</strong><small>Required · WebGPU</small></span>
+              <span><strong>Transcribe</strong><small>Speech to text with times · always on</small></span>
             </label>
             <label class="browser-model-options">
               <span>Transcription language</span>
@@ -41,11 +68,11 @@
             </label>
             <label class="stage-toggle">
               <input id="browser-align" type="checkbox">
-              <span><strong>Align timestamps</strong><small id="browser-alignment-stage">English / German · CPU WASM</small></span>
+              <span><strong>Align timestamps</strong><small id="browser-alignment-stage">Time every word · English or German</small></span>
             </label>
             <label class="stage-toggle">
               <input id="browser-diarize" type="checkbox">
-              <span><strong>Diarize speakers (pyannote)</strong><small>Community-1 · CPU WASM</small></span>
+              <span><strong>Diarize speakers</strong><small>Who spoke when · needs a free token</small></span>
             </label>
             <label class="stage-toggle">
               <input id="browser-translate" type="checkbox">
@@ -58,9 +85,7 @@
                 <option value="en-de">English → German</option>
               </select>
             </label>
-
-            <p class="local-only">Automatic speaker counts are tentative; speaker labels are anonymous.</p>
-            <p id="browser-language-problem" role="alert" hidden></p>
+            <p id="browser-language-problem" class="problem" role="alert" hidden></p>
           </fieldset>
           <details class="browser-advanced">
             <summary>Model settings</summary>
@@ -72,148 +97,169 @@
             <small id="browser-transcription-stage"></small>
           </details>
           <p class="capability-line"><span id="webgpu-dot" class="runtime-dot" aria-hidden="true"></span><strong id="webgpu-capability">Checking WebGPU…</strong></p>
-          <button id="run-browser" class="button button-primary run-button" type="button" disabled>Run browser transcription</button>
-          <button id="cancel-browser" hidden class="button button-secondary" type="button" disabled>Cancel after current browser step</button>
+          <button id="run-browser" class="button button-primary run-button" type="button" disabled aria-describedby="run-note">Run browser transcription</button>
+          <button id="cancel-browser" hidden class="button button-secondary" type="button" disabled>Cancel</button>
+          <progress id="browser-progress" max="100" value="0" aria-label="Progress of the current step" hidden></progress>
+          <p id="progress-detail" class="progress-detail" hidden></p>
           <p id="browser-status" class="status-copy" role="status" aria-live="polite">Checking browser support…</p>
-                <div id="browser-pyannote-options" class="wide-field secret-field" hidden>
-                  <label for="hf-token"><span>HF_TOKEN</span></label>
-                  <div class="secret-input-row">
-                    <input
-                      id="hf-token"
-                      type="password"
-                      autocomplete="off"
-                      spellcheck="false"
-                      placeholder="hf_…"
-                      aria-describedby="hf-token-note hf-token-status"
-                    >
-                    <button id="clear-hf-token" class="button button-secondary" type="button">Clear token</button>
-                  </div>
-                  <a href="https://huggingface.co/pyannote/speaker-diarization-community-1" target="_blank" rel="noreferrer">Community-1 model access</a>
-                  <small id="hf-token-note">Session only. Used for Hugging Face downloads; never saved or included in results. Accept the model conditions first.</small>
-                  <small id="hf-token-status" role="status" aria-live="polite"></small>
-                </div>
-
-          <progress id="browser-progress" max="100" value="0" hidden></progress>
+          <p id="run-note" class="run-note"></p>
+          <div id="browser-pyannote-options" class="wide-field secret-field" hidden>
+            <label for="hf-token"><span>Hugging Face token (HF_TOKEN)</span></label>
+            <div class="secret-input-row">
+              <input
+                id="hf-token"
+                type="password"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="hf_…"
+                aria-describedby="hf-token-note hf-token-status"
+              >
+              <button id="clear-hf-token" class="button button-secondary" type="button">Clear token</button>
+            </div>
+            <ol class="token-steps">
+              <li>Accept the terms of the <a href="https://huggingface.co/pyannote/speaker-diarization-community-1" target="_blank" rel="noreferrer">community-1 speaker model</a>.</li>
+              <li>Create a <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noreferrer">read token</a> and paste it above.</li>
+            </ol>
+            <small id="hf-token-note">Session only. Used to download the model; never saved or included in results.</small>
+            <small id="hf-token-status" role="status" aria-live="polite"></small>
+            <small>The number of speakers is an estimate, and speakers get numbers instead of names.</small>
+          </div>
           <details class="browser-help">
             <summary>Browser support &amp; privacy</summary>
+            <p>Your audio is never uploaded. This page downloads the models from Hugging Face and the code that runs them from jsDelivr, then works on your device. The browser caches the models for your next visit.</p>
+            <p>Transcription and translation run on your graphics card through WebGPU. Word alignment and speaker labels run on the processor and take longer.</p>
             <p id="webgpu-detail"></p>
             <p id="browser-diarization-stage" hidden></p>
             <p id="browser-translation-stage" hidden></p>
-            <p><span id="translation-dot" class="runtime-dot" aria-hidden="true"></span><span id="translation-detail"></span></p>
-            <p>Models download on first run and use the browser cache. Audio is never uploaded. ASR and translation require WebGPU. Alignment and pyannote diarization use CPU WebAssembly; no server or Python inference is used. English/German word alignment runs before diarization.</p>
+            <p><span id="translation-dot" class="runtime-dot" aria-hidden="true"></span> <span id="translation-detail"></span></p>
           </details>
         </section>
         <section class="result-panel" aria-labelledby="transcript-title">
           <div class="panel-heading">
             <h2 id="transcript-title">Transcript</h2>
-            <div id="download-actions" class="download-actions" aria-label="Download transcript" hidden>
-              <button type="button" data-format="native-json">Download Native JSON</button>
+            <div id="download-actions" class="download-actions" role="group" aria-label="Download transcript" hidden>
+              <button id="copy-transcript" type="button">Copy text</button>
               <button type="button" data-format="txt">Download TXT</button>
               <button type="button" data-format="srt">Download SRT</button>
               <button type="button" data-format="vtt">Download WebVTT</button>
+              <button type="button" data-format="native-json">Download Native JSON</button>
             </div>
           </div>
-          <div id="transcript" class="transcript" aria-live="polite">No browser result yet.</div>
+          <p id="result-status" class="copy-status" role="status" aria-live="polite" hidden></p>
+          <div id="transcript" class="transcript" aria-live="polite">Your transcript appears here, with a time for each passage. You can copy it or save it as text, subtitles or JSON.</div>
           <div id="segment-table-wrap" class="segment-table-wrap" hidden>
-            <table class="segment-table">
+            <table id="segment-table" class="segment-table">
               <thead><tr><th scope="col">Time</th><th scope="col">Speaker</th><th scope="col">Text</th></tr></thead>
               <tbody id="segment-rows"></tbody>
             </table>
           </div>
           <details id="source-transcript" class="source-transcript" aria-labelledby="source-transcript-title" hidden>
-            <summary id="source-transcript-title">Source transcript</summary>
+            <summary id="source-transcript-title">Text before translation</summary>
             <p id="source-transcript-text"></p>
           </details>
         </section>
       </div>
       <details id="native-workflow" class="native-composer">
-        <summary>Native CLI command composer</summary>
-        <p>Copy a command for your installed CLI. GitHub Pages does not execute native commands. <a href="https://github.com/moritzbrantner/native-whisperx#local-workbench">Use the local app</a> to run native tasks.</p>
+        <summary>Build a command for the installed program</summary>
+        <p>Choose what you want and copy the command into a terminal. This page does not run it. If you prefer buttons, the installed program also has a <a href="https://github.com/moritzbrantner/native-whisperx#local-workbench">local app</a> in its current source version.</p>
         <div class="native-grid">
           <div class="panel native-controls">
             <div class="field-grid">
               <label>
                 <span>Input path</span>
-                <input id="native-input" type="text" value="input.wav">
+                <input id="native-input" type="text" value="input.wav" autocomplete="off" spellcheck="false">
+                <small>A file on your computer. Video needs FFmpeg.</small>
               </label>
               <label>
                 <span>Whisper model</span>
-                <input id="native-model" type="text" value="small">
+                <input id="native-model" type="text" value="small" list="native-models" autocomplete="off" spellcheck="false">
+                <small>Larger models are more accurate and slower.</small>
               </label>
+              <datalist id="native-models">
+                <option value="tiny"></option>
+                <option value="base"></option>
+                <option value="small"></option>
+                <option value="medium"></option>
+                <option value="large-v3"></option>
+                <option value="large-v3-turbo"></option>
+              </datalist>
               <label>
                 <span>Language</span>
-                <select id="native-language">
-                  <option value="">Auto detect</option>
-                  <option value="en">English · en</option>
-                  <option value="de">German · de</option>
-                  <option value="fr">French · fr</option>
-                  <option value="es">Spanish · es</option>
-                  <option value="it">Italian · it</option>
-                  <option value="pt">Portuguese · pt</option>
-                  <option value="nl">Dutch · nl</option>
-                  <option value="pl">Polish · pl</option>
-                </select>
+                <select id="native-language"><option value="">Auto-detect</option></select>
+                <small>The language spoken in the recording.</small>
               </label>
               <label>
                 <span>Device</span>
-                <select id="native-device"><option value="auto">Auto</option><option value="cpu">CPU</option><option value="cuda">CUDA</option></select>
+                <select id="native-device">
+                  <option value="auto">Auto</option>
+                  <option value="cpu">CPU</option>
+                  <option value="cuda">NVIDIA GPU (CUDA)</option>
+                  <option value="metal">Apple GPU (Metal, untested)</option>
+                </select>
+                <small id="native-device-hint"></small>
               </label>
             </div>
 
             <div class="stage-controls">
               <label class="stage-toggle">
                 <input id="native-align" type="checkbox" checked>
-                <span><strong>Alignment</strong><small>wav2vec2 alignment is enabled by default.</small></span>
+                <span><strong>Alignment</strong><small>Finds the start and end of every word. On unless you turn it off.</small></span>
               </label>
-              <label class="sub-toggle" id="char-alignment-row">
-                <input id="native-char-align" type="checkbox">
-                <span>Return character alignments</span>
-              </label>
+              <div id="alignment-options" class="nested-options">
+                <label class="wide-field"><span>Alignment model</span><input id="alignment-model" type="text" placeholder="facebook/wav2vec2-base-960h (English)" autocomplete="off" spellcheck="false"><small>Leave empty for English. Other languages need a wav2vec2 model trained on that language.</small></label>
+                <label class="sub-toggle wide-field" id="char-alignment-row">
+                  <input id="native-char-align" type="checkbox">
+                  <span>Also time every character (JSON output only)</span>
+                </label>
+              </div>
 
               <label class="stage-toggle">
                 <input id="native-diarize" type="checkbox">
-                <span><strong>Diarization</strong><small>Enable native automatic speaker diarization.</small></span>
+                <span><strong>Diarization</strong><small>Labels who is speaking.</small></span>
               </label>
               <div id="diarization-options" class="nested-options" hidden>
-                <label><span>Minimum speakers</span><input id="min-speakers" type="number" min="1" step="1" placeholder="Auto"></label>
-                <label><span>Maximum speakers</span><input id="max-speakers" type="number" min="1" step="1" placeholder="Auto"></label>
-
-
+                <p class="wide-field option-note">The program does not download the speaker models by itself. <a href="https://github.com/moritzbrantner/native-whisperx/blob/main/docs/model-bundles.md#automatic-native-diarization-resources">Prepare them first</a>.</p>
+                <label><span>Minimum speakers</span><input id="min-speakers" type="number" min="1" step="1" inputmode="numeric" placeholder="Auto"></label>
+                <label><span>Maximum speakers</span><input id="max-speakers" type="number" min="1" step="1" inputmode="numeric" placeholder="Auto"></label>
               </div>
 
               <label class="stage-toggle">
                 <input id="native-translate" type="checkbox">
-                <span><strong>Translation</strong><small>Enable model-backed post-ASR segment translation.</small></span>
+                <span><strong>Translation</strong><small>Translates the finished transcript with a model you name.</small></span>
               </label>
               <div id="translation-options" class="nested-options translation-options" hidden>
-                <label class="wide-field"><span>Translation model</span><input id="translation-model" type="text" value="Helsinki-NLP/opus-mt-de-en"></label>
-                <label><span>Source language</span><input id="translation-source" type="text" value="de" maxlength="8"></label>
-                <label><span>Target language</span><input id="translation-target" type="text" value="en" maxlength="8"></label>
+                <label class="wide-field"><span>Translation model</span><input id="translation-model" type="text" value="Helsinki-NLP/opus-mt-de-en" autocomplete="off" spellcheck="false"><small>OPUS-MT names end in the two languages: de-en is German to English.</small></label>
+                <label><span>Source language</span><input id="translation-source" type="text" value="de" maxlength="8" autocomplete="off" spellcheck="false"></label>
+                <label><span>Target language</span><input id="translation-target" type="text" value="en" maxlength="8" autocomplete="off" spellcheck="false"></label>
               </div>
             </div>
 
             <fieldset class="format-fieldset">
-              <legend>Outputs</legend>
-              <label><input type="checkbox" name="native-format" value="json" checked> WhisperX JSON</label>
-              <label><input type="checkbox" name="native-format" value="native-json"> Native JSON</label>
-              <label><input type="checkbox" name="native-format" value="srt" checked> SRT</label>
-              <label><input type="checkbox" name="native-format" value="vtt"> WebVTT</label>
-              <label><input type="checkbox" name="native-format" value="txt"> TXT</label>
-              <label><input type="checkbox" name="native-format" value="tsv"> TSV</label>
-              <label><input type="checkbox" name="native-format" value="aud"> Audacity</label>
+              <legend>Output files</legend>
+              <label><input type="checkbox" name="native-format" value="json" checked> JSON, as WhisperX writes it</label>
+              <label><input type="checkbox" name="native-format" value="native-json"> Native JSON, with all details</label>
+              <label><input type="checkbox" name="native-format" value="srt" checked> SRT subtitles</label>
+              <label><input type="checkbox" name="native-format" value="vtt"> WebVTT subtitles</label>
+              <label><input type="checkbox" name="native-format" value="txt"> Plain text (TXT)</label>
+              <label><input type="checkbox" name="native-format" value="tsv"> Table (TSV)</label>
+              <label><input type="checkbox" name="native-format" value="aud"> Audacity labels</label>
             </fieldset>
           </div>
 
-          <aside class="panel command-panel">
-            <p class="eyebrow">Generated native command</p>
-            <h3>Run locally</h3>
-            <p class="command-note">Install the CLI and required model/runtime resources first. The workbench only composes this command; GitHub Pages does not execute it.</p>
+          <aside class="panel command-panel" aria-label="Commands">
+            <h3>1. Install once</h3>
+            <p class="command-note">Needs <a href="https://www.rust-lang.org/tools/install">Rust</a><span id="install-extra"></span>.</p>
+            <pre id="install-command" class="native-command"></pre>
+            <button id="copy-install" class="button" type="button">Copy install command</button>
+            <h3>2. Generated native command</h3>
             <pre id="native-command" class="native-command"></pre>
+            <div id="command-problems" class="problem" role="alert" hidden></div>
+            <p id="command-hint" class="command-note" role="status" hidden></p>
             <button id="copy-command" class="button button-primary" type="button">Copy command</button>
-            <p id="copy-status" class="copy-status" aria-live="polite"></p>
-            <div class="native-stage-summary" aria-label="Configured native stages">
-              <div><span>Transcription</span><strong>Native Whisper</strong></div>
-              <div><span>Alignment</span><strong id="summary-align">Enabled</strong></div>
+            <p id="copy-status" class="copy-status" role="status" aria-live="polite"></p>
+            <div class="native-stage-summary" role="group" aria-label="Steps in this command">
+              <div><span>Transcription</span><strong>On</strong></div>
+              <div><span>Alignment</span><strong id="summary-align">On</strong></div>
               <div><span>Diarization</span><strong id="summary-diarize">Off</strong></div>
               <div><span>Translation</span><strong id="summary-translate">Off</strong></div>
             </div>
@@ -221,6 +267,10 @@
         </div>
       </details>
     </main>
+    <footer class="site-footer">
+      <a href="index.html">Overview</a>
+      <a href="https://github.com/moritzbrantner/native-whisperx">Source on GitHub</a>
+    </footer>
     <script type="module" src="workbench.js"></script>
   </body>
 </html>

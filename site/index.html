@@ -3,11 +3,20 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta
-      name="description"
-      content="Explore native-whisperx transcription, alignment, diarization, and translation workflows, with a local WebGPU browser preview and full native CLI composer."
-    >
-    <title>native-whisperx · speech workflow workbench</title>
+    <title>native-whisperx · speech to timed text on your own machine</title>
+    <meta name="description" content="Turn speech in audio or video into timed text, with speaker labels and translation. Try it in your browser or run the native command-line program.">
+    <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+    <link rel="canonical" href="https://moritzbrantner.github.io/native-whisperx/">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="native-whisperx">
+    <meta property="og:title" content="native-whisperx: speech to timed text on your own machine">
+    <meta property="og:description" content="Turn speech in audio or video into timed text, with speaker labels and translation. Try it in your browser or run the native command-line program.">
+    <meta property="og:url" content="https://moritzbrantner.github.io/native-whisperx/">
+    <meta property="og:image" content="https://moritzbrantner.github.io/native-whisperx/assets/social-preview.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="native-whisperx: speech to timed text on your own machine">
+    <meta name="twitter:card" content="summary_large_image">
     <link rel="stylesheet" href="assets/site.css">
   </head>
   <body>
@@ -30,42 +39,40 @@
     <main id="top">
       <section class="hero" aria-labelledby="hero-title">
         <div class="hero-content">
-          <p class="eyebrow">Rust-first speech workflow composition</p>
+          <p class="eyebrow">Speech to timed text, on your own machine</p>
           <h1 id="hero-title">Transcribe. Align. Diarize. Translate.</h1>
           <p class="hero-copy">
-            native-whisperx composes the full WhisperX-style speech workflow around native Rust providers.
-            Explore the pipeline in the browser, run a local WebGPU transcription preview, and compose the
-            exact native command for the complete workflow.
+            native-whisperx turns the speech in an audio or video file into text with timestamps. It can also time
+            every word, label who is speaking and translate the result. It is a command-line program written in Rust,
+            modelled on the Python tool <a href="https://github.com/m-bain/whisperX">WhisperX</a>.
           </p>
           <div class="hero-actions">
-            <a class="primary-link" href="workbench.html">Open the workbench</a>
-            <a class="secondary-link" href="https://github.com/moritzbrantner/native-whisperx/blob/main/README.md">Read the native guide</a>
+            <a class="primary-link" href="workbench.html">Try it in your browser</a>
+            <a class="secondary-link" href="workbench.html#native-workflow">Install and build a command</a>
           </div>
           <p class="privacy-line">
-            Browser previews keep selected audio on this device. Full alignment, diarization, and native
-            post-ASR translation execute in the installed native runtime, not through a hidden server fallback.
+            The browser version needs WebGPU, which recent Chrome and Edge have on most computers. It downloads the
+            speech model to your device. Your audio is never uploaded.
           </p>
         </div>
 
-        <aside class="pipeline-preview" aria-label="native-whisperx workflow">
-          <ol>
-            <li><span>01</span><strong>Transcription</strong><small>Whisper ASR + VAD</small></li>
-            <li><span>02</span><strong>Alignment</strong><small>wav2vec2 word timing</small></li>
-            <li><span>03</span><strong>Diarization</strong><small>speaker assignment</small></li>
-            <li><span>04</span><strong>Translation</strong><small>segment translation</small></li>
-            <li><span>05</span><strong>Outputs</strong><small>JSON, SRT, VTT, TXT, TSV, AUD</small></li>
-          </ol>
-        </aside>
+        <figure class="example">
+          <figcaption>
+            <strong>Example</strong>
+            <span>President Kennedy, 1961 · 11 seconds</span>
+          </figcaption>
+          <audio controls preload="none" src="assets/sample-jfk-1961.mp3" aria-label="Example clip from Kennedy's inaugural address"></audio>
+          <pre>1
+00:00:00,000 --&gt; 00:00:10,500
+And so my fellow Americans ask not what your country can do for you ask what you can do for your country.</pre>
+          <p>The browser version made this SRT subtitle with its smallest model, Whisper Tiny.</p>
+        </figure>
       </section>
 
       <section class="section" id="capabilities" aria-labelledby="capabilities-title">
         <div class="section-heading">
-          <p class="eyebrow">Workflow capabilities</p>
-          <h2 id="capabilities-title">One speech pipeline, distinct stages</h2>
-          <p>
-            Each stage remains visible instead of being collapsed into a single “transcribe” button. The workbench
-            makes it clear which stages can run as a browser preview today and which belong to the full native runtime.
-          </p>
+          <p class="eyebrow">Capabilities</p>
+          <h2 id="capabilities-title">Four steps, all optional after the first</h2>
         </div>
 
         <div class="capability-list">
@@ -73,45 +80,40 @@
             <div class="capability-number">01</div>
             <div>
               <h3>Transcription</h3>
-              <p>Whisper speech recognition with VAD, model selection, multilingual input, and timed segments.</p>
+              <p>Writes down what is said, with a start and end time for each passage. It uses OpenAI's Whisper models, which cover 99 languages.</p>
             </div>
-            <span class="runtime-badge browser-and-native">Browser preview + native</span>
           </article>
           <article>
             <div class="capability-number">02</div>
             <div>
               <h3>Alignment</h3>
-              <p>Default wav2vec2 alignment refines segment timing into word-level timing and optional character alignment.</p>
+              <p>Compares the text with the recording again to find when each word starts and ends. Subtitles then switch at the right moment.</p>
             </div>
-            <span class="runtime-badge native-only">Native runtime</span>
           </article>
           <article>
             <div class="capability-number">03</div>
             <div>
               <h3>Diarization</h3>
-              <p>Optional speaker diarization, speaker constraints, and speaker-aware transcript output.</p>
+              <p>Works out who spoke when and gives each passage an anonymous speaker number. It uses the pyannote models.</p>
             </div>
-            <span class="runtime-badge native-only">Native runtime</span>
           </article>
           <article>
             <div class="capability-number">04</div>
             <div>
               <h3>Translation</h3>
-              <p>Native model-backed post-ASR segment translation, plus a lightweight Whisper-to-English WebGPU preview.</p>
+              <p>Translates the finished transcript passage by passage and keeps the timestamps.</p>
             </div>
-            <span class="runtime-badge browser-and-native">Browser preview + native</span>
           </article>
         </div>
       </section>
 
       <section class="section" id="runtime" aria-labelledby="runtime-title">
         <div class="section-heading">
-          <p class="eyebrow">Runtime boundary</p>
-          <h2 id="runtime-title">The page does not pretend the browser is the native binary</h2>
+          <p class="eyebrow">Browser or installed program</p>
+          <h2 id="runtime-title">What runs where</h2>
           <p>
-            GitHub Pages is a static site. The browser surface is an executable WebGPU preview; the native command
-            composer represents the repository's complete workflow without silently replacing native stages with
-            unrelated JavaScript approximations.
+            Both process your files on your own device. The browser version is a preview for one recording at a time.
+            The installed program also takes several files at once, larger models and more output formats.
           </p>
         </div>
 
@@ -125,49 +127,48 @@
               </tr>
             </thead>
             <tbody>
-              <tr><th scope="row">Transcription</th><td>Yes · Transformers.js reference runtime</td><td>Yes · native workflow</td></tr>
-              <tr><th scope="row">Alignment</th><td>No silent approximation</td><td>Yes · enabled by default</td></tr>
-              <tr><th scope="row">Diarization</th><td>No silent approximation</td><td>Yes · optional</td></tr>
-              <tr><th scope="row">Translation</th><td>Whisper speech translation to English preview</td><td>Yes · model-backed post-ASR translation</td></tr>
-              <tr><th scope="row">Output projection</th><td>Native JSON, TXT, SRT, WebVTT</td><td>JSON, Native JSON, SRT, VTT, TXT, TSV, AUD</td></tr>
+              <tr><th scope="row">Input files</th><td data-label="Browser">Audio your browser can play</td><td data-label="Installed">Audio, and video through FFmpeg</td></tr>
+              <tr><th scope="row">Transcription</th><td data-label="Browser">Yes, with Whisper Tiny, Base or Small</td><td data-label="Installed">Yes, with Whisper models up to Large</td></tr>
+              <tr><th scope="row">Alignment</th><td data-label="Browser">Yes, for English and German</td><td data-label="Installed">Yes, on by default with an English model</td></tr>
+              <tr><th scope="row">Diarization</th><td data-label="Browser">Yes, with a free Hugging Face token</td><td data-label="Installed">Yes, after you <a href="https://github.com/moritzbrantner/native-whisperx/blob/main/docs/model-bundles.md#automatic-native-diarization-resources">prepare the pyannote models</a></td></tr>
+              <tr><th scope="row">Translation</th><td data-label="Browser">Yes, between English and German, French, Spanish or Dutch</td><td data-label="Installed">Yes, with a translation model you name</td></tr>
+              <tr><th scope="row">Output files</th><td data-label="Browser">JSON, TXT, SRT, WebVTT</td><td data-label="Installed">JSON, TXT, SRT, WebVTT, TSV, Audacity labels</td></tr>
+              <tr><th scope="row">Hardware</th><td data-label="Browser">A graphics card with WebGPU</td><td data-label="Installed">CPU, or NVIDIA GPU with CUDA. Apple GPU support compiles but is untested.</td></tr>
             </tbody>
           </table>
         </div>
-      </section>
-
-      <section class="section workbench-callout" aria-labelledby="workbench-title">
-        <div>
-          <p class="eyebrow">Interactive workbench</p>
-          <h2 id="workbench-title">Start from an audio file, not from documentation.</h2>
-          <p>
-            Select local audio for a real browser preview, then turn alignment, diarization, translation, speaker
-            constraints, and output formats into a native command from the same screen.
-          </p>
-        </div>
-        <a class="primary-link" href="workbench.html">Launch workbench</a>
+        <p class="table-action"><a class="primary-link" href="workbench.html">Try it in your browser</a></p>
       </section>
 
       <section class="section" id="docs" aria-labelledby="docs-title">
         <div class="section-heading">
-          <p class="eyebrow">Technical references</p>
-          <h2 id="docs-title">Go deeper when the workflow needs it</h2>
+          <p class="eyebrow">Docs</p>
+          <h2 id="docs-title">Read more on GitHub</h2>
         </div>
         <div class="reference-grid">
-          <a href="https://github.com/moritzbrantner/native-whisperx/blob/main/docs/architecture.md">
-            <strong>Architecture</strong>
-            <span>Composition ownership and lower-level capability boundaries.</span>
+          <a href="https://github.com/moritzbrantner/native-whisperx/blob/main/README.md">
+            <strong>Guide</strong>
+            <span>Commands, devices, build options and the local app.</span>
           </a>
           <a href="https://github.com/moritzbrantner/native-whisperx/blob/main/docs/model-bundles.md">
-            <strong>Models & bundles</strong>
-            <span>Whisper, alignment, diarization, VAD, and translation resources.</span>
+            <strong>Models</strong>
+            <span>Which models each step needs and how to prepare them.</span>
           </a>
           <a href="https://github.com/moritzbrantner/native-whisperx/blob/main/docs/parity.md">
-            <strong>WhisperX parity</strong>
-            <span>Compatibility evidence, fixtures, and native parity status.</span>
+            <strong>Comparison with WhisperX</strong>
+            <span>What works the same as in WhisperX and how that is tested.</span>
           </a>
           <a href="https://github.com/moritzbrantner/native-whisperx/blob/main/docs/native-performance-findings.md">
-            <strong>Performance evidence</strong>
-            <span>Measured native throughput and runtime findings.</span>
+            <strong>Speed</strong>
+            <span>Measured run times of the installed program.</span>
+          </a>
+          <a href="https://github.com/moritzbrantner/native-whisperx/blob/main/docs/architecture.md">
+            <strong>Architecture</strong>
+            <span>How the program is put together and which libraries it uses.</span>
+          </a>
+          <a href="https://github.com/moritzbrantner/native-whisperx/issues">
+            <strong>Issues</strong>
+            <span>Known problems, and the place to report a new one.</span>
           </a>
         </div>
       </section>
@@ -175,7 +176,7 @@
 
     <footer class="site-footer">
       <span>native-whisperx</span>
-      <span>Browser previews stay local · full workflow remains native</span>
+      <a href="https://github.com/moritzbrantner/native-whisperx">Source on GitHub</a>
     </footer>
   </body>
 </html>

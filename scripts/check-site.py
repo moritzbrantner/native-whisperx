@@ -74,7 +74,10 @@ def main() -> int:
                 "Alignment",
                 "Diarization",
                 "Translation",
-                "No silent approximation",
+                "Yes, for English and German",
+                "Your audio is never uploaded.",
+                'href="assets/favicon.svg"',
+                'property="og:image"',
             ),
             "site/index.html",
         )
@@ -85,7 +88,10 @@ def main() -> int:
                 'aria-label="Audio and tasks"',
                 '<legend>Tasks</legend>',
                 'Align timestamps',
-                'English / German · CPU WASM',
+                'Time every word · English or German',
+                'id="webgpu-notice"',
+                'id="use-sample"',
+                'id="copy-transcript"',
                 '<details id="native-workflow"',
                 '<summary>Model settings</summary>',
 

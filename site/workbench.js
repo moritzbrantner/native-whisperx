@@ -30,6 +30,14 @@ const elements = {
   webGpuDot: document.querySelector("#webgpu-dot"),
   webGpuCapability: document.querySelector("#webgpu-capability"),
   webGpuDetail: document.querySelector("#webgpu-detail"),
+  webGpuNotice: document.querySelector("#webgpu-notice"),
+  webGpuNoticeReason: document.querySelector("#webgpu-notice-reason"),
+  useSample: document.querySelector("#use-sample"),
+  progressDetail: document.querySelector("#progress-detail"),
+  runNote: document.querySelector("#run-note"),
+  segmentTable: document.querySelector("#segment-table"),
+  copyTranscript: document.querySelector("#copy-transcript"),
+  resultStatus: document.querySelector("#result-status"),
   translationDot: document.querySelector("#translation-dot"),
   translationCapability: document.querySelector("#translation-capability"),
   translationDetail: document.querySelector("#translation-detail"),
@@ -65,7 +73,15 @@ const elements = {
   nativeDevice: document.querySelector("#native-device"),
   nativeAlign: document.querySelector("#native-align"),
   nativeCharAlign: document.querySelector("#native-char-align"),
-  charAlignmentRow: document.querySelector("#char-alignment-row"),
+  alignmentOptions: document.querySelector("#alignment-options"),
+  alignmentModel: document.querySelector("#alignment-model"),
+  nativeDeviceHint: document.querySelector("#native-device-hint"),
+  nativeWorkflow: document.querySelector("#native-workflow"),
+  installCommand: document.querySelector("#install-command"),
+  installExtra: document.querySelector("#install-extra"),
+  copyInstall: document.querySelector("#copy-install"),
+  commandProblems: document.querySelector("#command-problems"),
+  commandHint: document.querySelector("#command-hint"),
   nativeDiarize: document.querySelector("#native-diarize"),
   diarizationOptions: document.querySelector("#diarization-options"),
   minSpeakers: document.querySelector("#min-speakers"),
@@ -87,6 +103,14 @@ const elements = {
 };
 
 const HF_TOKEN_STORAGE_KEY = "native-whisperx:hf-token";
+const SAMPLE_CLIP = "sample-jfk-1961.mp3";
+// First-run download sizes in MB, read from the model repositories on 2026-12-25.
+// Display hints only: the providers choose the models and do not report sizes yet.
+// They are keyed by provider label, and a label missing here only loses its hint.
+const WHISPER_DOWNLOAD_MB = { "Whisper Tiny": 155, "Whisper Base": 295, "Whisper Small": 970 };
+const ALIGNMENT_DOWNLOAD_MB = { en: 361, de: 117 };
+const DIARIZATION_DOWNLOAD_MB = 33;
+const TRANSLATION_DOWNLOAD_MB = 300;
 const browserCapabilities = browserTranscriptionCapabilities();
 const browserModels = browserTranscriptionModels();
 const alignmentCapabilities = browserAlignmentCapabilities();
@@ -103,6 +127,7 @@ let previewUrl = null;
 let latestContract = null;
 let activeBrowserRun = null;
 let browserRunSequence = 0;
+let supportChecked = false;
 
 document.documentElement.dataset.audioDecodeCount = "0";
 document.documentElement.dataset.diarizationRequested = "false";
@@ -118,15 +143,16 @@ void initialize();
 wireEvents();
 restoreHfToken();
 updateNativeCommand();
+openLinkedComposer();
 
 async function initialize() {
   alignmentReady = await supportsBrowserAlignment();
   updateBrowserAlignmentControls();
   audioDecodeReady = supportsBrowserAudioDecode();
   const [transcriptionSupport, diarizationSupport, translationSupport] = await Promise.allSettled([
-    supportsBrowserTranscription(),
+    supportsWithRetry(supportsBrowserTranscription),
     supportsBrowserCommunityDiarization(),
-    supportsBrowserTranslation(),
+    supportsWithRetry(supportsBrowserTranslation),
   ]);
   webGpuReady = settledSupport(transcriptionSupport, "browser transcription");
   diarizationReady =
@@ -136,23 +162,28 @@ async function initialize() {
   if (webGpuReady) {
     elements.webGpuDot.classList.add("ready");
     elements.webGpuCapability.textContent = "WebGPU ready";
-    elements.webGpuDetail.textContent = `${browserModels.length} curated Whisper model${browserModels.length === 1 ? "" : "s"} via ${browserCapabilities.runtime}; browser cache reuse is enabled upstream.`;
-    setBrowserStatus("Choose an audio file.");
+    elements.webGpuDetail.textContent = `Transcription runtime: ${browserCapabilities.runtime}.`;
+    setBrowserStatus(selectedFile ? "Ready to run the selected tasks." : "Choose an audio file or use the sample clip.");
   } else {
     elements.webGpuDot.classList.add("unavailable");
     elements.webGpuCapability.textContent = "WebGPU unavailable";
-    elements.webGpuDetail.textContent = "The browser transcription capability is disabled. The native workflow composer remains available.";
-    setBrowserStatus("WebGPU is unavailable. Use a supported browser or the local app; audio will not be sent to a server.");
+    elements.webGpuDetail.textContent = "";
+    elements.webGpuNotice.hidden = false;
+    elements.webGpuNoticeReason.textContent = "gpu" in navigator
+      ? "Transcription runs on your graphics card through WebGPU. This browser has WebGPU but found no graphics card it can use. Hardware acceleration may be switched off in the browser settings."
+      : "Transcription runs on your graphics card through WebGPU, and this browser does not offer it. Try a recent Chrome or Edge on a computer.";
+    setBrowserStatus("Transcription is off because WebGPU is unavailable.");
   }
+  supportChecked = true;
 
   if (translationReady) {
     elements.translationDot.classList.add("ready");
-    elements.translationCapability.textContent = "Translation ready";
-    elements.translationDetail.textContent = `${translationCapabilities.pairs.length} curated pair${translationCapabilities.pairs.length === 1 ? "" : "s"} via ${translationCapabilities.runtime}; models load lazily from the browser cache.`;
+    elements.translationCapability.textContent = `${translationCapabilities.pairs.length} language pairs, all with English`;
+    elements.translationDetail.textContent = `Translation runtime: ${translationCapabilities.runtime}.`;
   } else {
     elements.translationDot.classList.add("unavailable");
-    elements.translationCapability.textContent = "Translation unavailable";
-    elements.translationDetail.textContent = "The WebGPU translation step is disabled. No server, Python, or CPU fallback will be used.";
+    elements.translationCapability.textContent = "Unavailable · needs WebGPU";
+    elements.translationDetail.textContent = "Translation is off because it needs WebGPU.";
   }
   updateBrowserDiarizationControls();
   updateBrowserTranslationControls();
@@ -161,7 +192,11 @@ async function initialize() {
 
 function wireEvents() {
   elements.chooseFile.addEventListener("click", () => elements.fileInput.click());
-  elements.fileInput.addEventListener("change", () => selectFile(elements.fileInput.files?.[0] ?? null));
+  elements.fileInput.addEventListener("change", () => {
+    const file = elements.fileInput.files?.[0];
+    if (file) selectFile(file);
+  });
+  elements.useSample.addEventListener("click", () => void selectSampleClip());
 
   for (const eventName of ["dragenter", "dragover"]) {
     elements.dropZone.addEventListener(eventName, (event) => {
@@ -205,7 +240,12 @@ function wireEvents() {
     activeBrowserRun.cancelRequested = true;
     activeBrowserRun.controller.abort();
     elements.cancelBrowser.disabled = true;
-    setBrowserStatus("Cancellation requested. The current upstream browser step will finish before stopping.");
+    setBrowserStatus("Stopping. The current step has to finish first.", "busy");
+  });
+  elements.copyTranscript.addEventListener("click", () => {
+    if (latestContract) {
+      void copyText(renderPlainText(latestContract).trim(), elements.copyTranscript, elements.resultStatus, "Transcript copied.");
+    }
   });
   elements.downloads.addEventListener("click", (event) => {
     const button = event.target.closest("button[data-format]");
@@ -215,28 +255,57 @@ function wireEvents() {
     downloadProjection(button.dataset.format, latestContract, latestContract.source);
   });
 
+  // Runs before updateNativeCommand below, so the command already has the new languages.
+  elements.translationModel.addEventListener("input", () => {
+    const pair = opusLanguagePair(elements.translationModel.value);
+    if (!pair) return;
+    elements.translationSource.value = pair.source;
+    elements.translationTarget.value = pair.target;
+  });
   for (const control of document.querySelectorAll("#native-workflow input, #native-workflow select")) {
     control.addEventListener("input", updateNativeCommand);
     control.addEventListener("change", updateNativeCommand);
   }
-  elements.nativeAlign.addEventListener("change", updateNativeVisibility);
-  elements.nativeDiarize.addEventListener("change", updateNativeVisibility);
-  elements.nativeTranslate.addEventListener("change", updateNativeVisibility);
   elements.hfToken.addEventListener("input", updateBrowserButton);
   elements.clearHfToken.addEventListener("click", clearSavedHfToken);
-  elements.copyCommand.addEventListener("click", () => void copyNativeCommand());
+  elements.copyCommand.addEventListener("click", () =>
+    void copyText(elements.nativeCommand.textContent.replace(/ \\\n  /g, " "), elements.copyCommand, elements.copyStatus, "Command copied."));
+  elements.copyInstall.addEventListener("click", () =>
+    void copyText(elements.installCommand.textContent, elements.copyInstall, elements.copyStatus, "Install command copied."));
+  window.addEventListener("hashchange", openLinkedComposer);
+  // The hash may already be set, in which case clicking the link again fires no hashchange.
+  for (const link of document.querySelectorAll('a[href="#native-workflow"]')) {
+    link.addEventListener("click", () => { elements.nativeWorkflow.open = true; });
+  }
+}
+
+function openLinkedComposer() {
+  if (location.hash !== "#native-workflow") return;
+  elements.nativeWorkflow.open = true;
+  elements.nativeWorkflow.scrollIntoView();
+}
+
+async function selectSampleClip() {
+  elements.useSample.disabled = true;
+  try {
+    const response = await fetch(`assets/${SAMPLE_CLIP}`);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    selectFile(new File([await response.blob()], SAMPLE_CLIP, { type: "audio/mpeg" }));
+    elements.chooseFile.focus();
+  } catch (error) {
+    console.error(error);
+    setBrowserStatus("The sample clip could not be loaded. Check your connection or choose a file of your own.");
+  } finally {
+    elements.useSample.disabled = false;
+  }
 }
 
 function selectFile(file) {
   if (activeBrowserRun !== null) return;
   selectedFile = file;
-  elements.dropZone.classList.toggle("has-file", Boolean(file));
-  elements.chooseFile.textContent = file ? "Choose another file" : "Choose audio file";
-  latestContract = null;
-  elements.transcript.hidden = false;
-  elements.downloads.hidden = true;
-  elements.segmentTableWrap.hidden = true;
-  elements.segmentRows.replaceChildren();
+  elements.dropZone.classList.add("has-file");
+  elements.chooseFile.textContent = "Choose another file";
+  clearBrowserResult();
   document.documentElement.dataset.alignmentRequested = "false";
   document.documentElement.dataset.alignmentCompleted = "false";
   resetBrowserDecodeEvidence();
@@ -248,24 +317,28 @@ function selectFile(file) {
     previewUrl = null;
   }
 
-  if (!file) {
-    elements.selectedFile.hidden = true;
-    elements.audioPreview.removeAttribute("src");
-    elements.transcript.textContent = "No browser result yet.";
-    updateBrowserButton();
-    return;
-  }
-
   previewUrl = URL.createObjectURL(file);
   elements.selectedFile.hidden = false;
   elements.fileName.textContent = file.name;
   elements.fileSize.textContent = formatBytes(file.size);
   elements.audioPreview.src = previewUrl;
   elements.nativeInput.value = file.name;
-  elements.transcript.textContent = "Run to preview your transcript.";
-  setBrowserStatus("Ready to run the selected tasks.");
+  elements.transcript.textContent = webGpuReady || !supportChecked
+    ? "Press Run to make the transcript."
+    : "This browser cannot make a transcript. See the note at the top of the page.";
+  if (webGpuReady) setBrowserStatus("Ready to run the selected tasks.");
   updateBrowserButton();
   updateNativeCommand();
+}
+
+function clearBrowserResult() {
+  latestContract = null;
+  document.documentElement.dataset.transcriptProduced = "false";
+  elements.transcript.hidden = false;
+  elements.downloads.hidden = true;
+  elements.resultStatus.hidden = true;
+  elements.segmentTableWrap.hidden = true;
+  elements.segmentRows.replaceChildren();
 }
 
 function populateLanguageOptions() {
@@ -289,26 +362,46 @@ function alignmentLanguageMatches() {
 function updateBrowserAlignmentControls() {
   elements.browserAlign.disabled = !alignmentReady || activeBrowserRun !== null;
   elements.browserAlignmentStage.textContent = !alignmentReady
-    ? "Unavailable · WebAssembly required"
-    : !alignmentLanguageMatches()
-      ? "Choose English or German as the transcription language"
-      : elements.browserAlign.checked
-        ? "CPU WASM · download 117–361 MB"
-        : "English / German · CPU WASM";
+    ? "Unavailable · needs WebAssembly"
+    : "Time every word · English or German";
   updateBrowserRunLabel();
   updateBrowserButton();
 }
 
+/** Why Run is disabled, or null when it can run. An empty string needs no extra explanation. */
+function browserRunBlocker() {
+  if (!supportChecked || activeBrowserRun !== null) return "";
+  if (!webGpuReady) return "";
+  if (!audioDecodeReady) return "This browser cannot read audio files.";
+  if (!alignmentLanguageMatches()) return "Word alignment needs to know the language: choose English or German as the transcription language, or turn Align timestamps off.";
+  if (elements.browserAlign.checked && !alignmentReady) return "Turn Align timestamps off to run in this browser.";
+  if (elements.browserDiarize.checked && !diarizationReady) return "Turn Diarize speakers off to run in this browser.";
+  if (elements.browserDiarize.checked && !communityBundle && !elements.hfToken.value.trim()) {
+    return "Enter your Hugging Face token below to label speakers, or turn Diarize speakers off.";
+  }
+  if (elements.browserTranslate.checked && !translationReady) return "Turn Translate off to run in this browser.";
+  // The language problem has its own message next to the translation pair.
+  if (!translationLanguageMatches()) return "";
+  return selectedFile ? null : downloadNote();
+}
+
 function updateBrowserButton() {
-  elements.runBrowser.disabled =
-    !webGpuReady ||
-    !audioDecodeReady ||
-    !alignmentLanguageMatches() ||
-    (elements.browserAlign.checked && !alignmentReady) ||
-    !selectedFile ||
-    activeBrowserRun !== null ||
-    (elements.browserDiarize.checked && (!diarizationReady || (!communityBundle && !elements.hfToken.value.trim()))) ||
-    (elements.browserTranslate.checked && !translationReady) || !translationLanguageMatches();
+  const blocker = browserRunBlocker();
+  elements.runBrowser.disabled = blocker !== null;
+  elements.runNote.textContent = blocker ?? downloadNote();
+}
+
+function downloadNote() {
+  let megabytes = WHISPER_DOWNLOAD_MB[selectedBrowserModel().label];
+  if (!megabytes) return "";
+  if (elements.browserAlign.checked) megabytes += ALIGNMENT_DOWNLOAD_MB[elements.browserLanguage.value] ?? 0;
+  if (elements.browserDiarize.checked) megabytes += DIARIZATION_DOWNLOAD_MB;
+  if (elements.browserTranslate.checked) megabytes += TRANSLATION_DOWNLOAD_MB;
+  return `The first run downloads about ${formatMegabytes(megabytes)} of models. The browser caches them for later runs.`;
+}
+
+function formatMegabytes(megabytes) {
+  return megabytes >= 1000 ? `${(megabytes / 1000).toFixed(1)} GB` : `${Math.round(megabytes)} MB`;
 }
 
 function populateBrowserModelOptions() {
@@ -333,8 +426,12 @@ function selectedBrowserModel() {
 
 function updateBrowserModelControls() {
   const model = selectedBrowserModel();
-  elements.browserModelDescription.textContent = model.description;
-  elements.browserTranscriptionStage.textContent = `audio-analysis · ${model.label} · WebGPU`;
+  const megabytes = WHISPER_DOWNLOAD_MB[model.label];
+  elements.browserModelDescription.textContent = megabytes
+    ? `${model.description} About ${formatMegabytes(megabytes)}.`
+    : model.description;
+  elements.browserTranscriptionStage.textContent = `Model: ${model.id}`;
+  updateBrowserButton();
 }
 
 function updateBrowserDiarizationControls() {
@@ -344,9 +441,9 @@ function updateBrowserDiarizationControls() {
   elements.browserDiarizationStage.hidden = !requested && diarizationReady;
   elements.browserDiarizationStage.textContent = requested
     ? diarizationReady
-      ? `Configured · ${diarizationCapabilities.modelId} · local`
-      : "Unavailable · browser audio APIs required"
-    : "Off · optional pyannote community-1";
+      ? `Speaker model: ${diarizationCapabilities.modelId}.`
+      : "Speaker labels are unavailable in this browser."
+    : "Speaker labels are off.";
   updateBrowserRunLabel();
   updateBrowserButton();
 }
@@ -357,20 +454,15 @@ function updateBrowserTranslationControls() {
   }
   const matching = translationLanguageMatches();
   elements.languageProblem.hidden = matching;
-  elements.languageProblem.textContent = matching ? "" : "This translation pair does not match the transcription language. Choose a supported translation pair or turn Translate off.";
+  elements.languageProblem.textContent = matching ? "" : "The translation pair starts from a different language than the transcription. Choose a matching pair or turn Translate off.";
 
   elements.browserTranslate.disabled = !translationReady || activeBrowserRun !== null;
   const requested = elements.browserTranslate.checked;
   elements.browserTranslationStage.hidden = !requested;
-  elements.translationCapability.hidden = translationReady;
   elements.browserTranslationOptions.hidden = !requested;
   if (requested) {
     const pair = selectedBrowserTranslationPair();
-    elements.browserTranslationStage.textContent = translationReady
-      ? `Configured · ${pair.sourceLanguage} → ${pair.targetLanguage} · WebGPU`
-      : "Unavailable · WebGPU required";
-  } else {
-    elements.browserTranslationStage.textContent = "Off · optional post-ASR WebGPU step";
+    elements.browserTranslationStage.textContent = `Translation model: ${pair.modelId}.`;
   }
   updateBrowserRunLabel();
   updateBrowserButton();
@@ -386,7 +478,7 @@ function updateBrowserRunLabel() {
     stages.push("translate");
   }
   elements.runBrowser.textContent =
-    stages.length === 1 ? "Run browser transcription" : "Run selected tasks locally";
+    stages.length === 1 ? "Run browser transcription" : `Run: ${stages.join(", ").toLowerCase()}`;
 }
 
 async function runBrowserPreview() {
@@ -408,11 +500,13 @@ async function runBrowserPreview() {
     diarizationRequested,
     translationRequested,
     translationPair: translationRequested ? selectedBrowserTranslationPair() : null,
+    downloads: { transcription: new Map(), translation: new Map() },
   };
   activeBrowserRun = run;
-  latestContract = null;
-  elements.transcript.hidden = false;
+  clearBrowserResult();
+  elements.transcript.textContent = "Working on it. The transcript appears here when every selected task is done.";
   elements.runBrowser.disabled = true;
+  elements.runNote.textContent = "";
   elements.browserModel.disabled = true;
   elements.browserLanguage.disabled = true;
   elements.browserAlign.disabled = true;
@@ -423,8 +517,6 @@ async function runBrowserPreview() {
   elements.cancelBrowser.hidden = false;
   elements.chooseFile.disabled = true;
   elements.fileInput.disabled = true;
-  elements.downloads.hidden = true;
-  elements.segmentTableWrap.hidden = true;
   resetBrowserDecodeEvidence();
   resetBrowserDiarizationEvidence();
   resetBrowserTranslationEvidence();
@@ -435,25 +527,31 @@ async function runBrowserPreview() {
 
   try {
     if (run.diarizationRequested && !communityBundle) {
-      setBrowserStatus("Preparing verified pyannote models…", 1);
+      setBrowserStatus("Downloading the speaker models…", "busy");
       try {
         const bundle = await loadCommunityDiarizationResources({
           token: elements.hfToken.value.trim(),
           signal: run.controller.signal,
-          onProgress: ({ message }) => { if (run === activeBrowserRun && !run.cancelRequested) setBrowserStatus(message, 1); },
+          onProgress: ({ message }) => { if (run === activeBrowserRun && !run.cancelRequested) setBrowserStatus(message, "busy"); },
         });
         throwIfCancelled(run);
         communityBundle = bundle;
-        setHfTokenStatus("Verified models ready in this page session.");
+        setHfTokenStatus("Speaker models are ready until you close this page. The token was cleared.");
       } finally { elements.hfToken.value = ""; }
     }
     throwIfCancelled(run);
-    setBrowserStatus("Decoding local audio once through audio-analysis I/O…", 2);
-    const decodedAudio = await decodeBrowserAudioBlob(run.inputFile, { sampleRateHz: 16_000 });
+    setBrowserStatus("Reading the audio…", "busy");
+    let decodedAudio;
+    try {
+      decodedAudio = await decodeBrowserAudioBlob(run.inputFile, { sampleRateHz: 16_000 });
+    } catch (error) {
+      console.error(error);
+      throw new Error("This browser cannot read that file as audio. Try a WAV or MP3 file.");
+    }
     document.documentElement.dataset.audioDecodeCount = "1";
     throwIfCancelled(run);
 
-    setBrowserStatus(`Handing decoded PCM to ${run.model.label} in the audio-analysis browser provider…`, 5);
+    setBrowserStatus(`Loading ${run.model.label}…`, "busy");
     let result = await transcribeAudioSamples(decodedAudio.samples, {
       source: run.inputFile.name,
       durationSeconds: decodedAudio.durationSeconds,
@@ -464,12 +562,12 @@ async function runBrowserPreview() {
     throwIfCancelled(run);
 
     if (run.alignmentRequested) {
-      setBrowserStatus("Transcription finished. Aligning word timestamps locally…", 91);
+      setBrowserStatus("Transcription finished. Timing every word…", "busy");
       result = await alignTranscriptAudioSamples(decodedAudio.samples, result, {
         language: run.language,
         signal: run.controller.signal,
         onProgress: (update) => {
-          if (run === activeBrowserRun && !run.cancelRequested) setBrowserStatus(update.message, 92);
+          if (run === activeBrowserRun && !run.cancelRequested) setBrowserStatus(update.message, "busy");
         },
       });
       throwIfCancelled(run);
@@ -481,7 +579,7 @@ async function runBrowserPreview() {
     throwIfCancelled(run);
 
     if (run.diarizationRequested) {
-      setBrowserStatus("Transcription finished. Diarizing speakers locally…", 93);
+      setBrowserStatus("Transcription finished. Working out who spoke when…", "busy");
       const diarization = await diarizeCommunityAudioSamples(decodedAudio.samples, communityBundle, {
         signal: run.controller.signal,
         onProgress: (update) => handleBrowserDiarizationProgress(run, update),
@@ -496,7 +594,7 @@ async function runBrowserPreview() {
     if (run.translationRequested) {
       retainSourceTranscriptInSession(sourceContract);
       const pair = run.translationPair;
-      setBrowserStatus(`Transcription finished. Translating ${pair.sourceLanguage} → ${pair.targetLanguage} locally…`, 94);
+      setBrowserStatus(`Translating from ${languageName(pair.sourceLanguage)} to ${languageName(pair.targetLanguage)}…`, "busy");
       publishedContract = await translateNativeContract(sourceContract, pair, run);
       throwIfCancelled(run);
       if (!hasMatchingSegmentIdentityAndTiming(sourceContract, publishedContract)) {
@@ -508,19 +606,19 @@ async function runBrowserPreview() {
 
     latestContract = publishedContract;
     renderBrowserResult(publishedContract);
+    document.documentElement.dataset.transcriptProduced = "true";
     elements.downloads.hidden = false;
     setBrowserStatus(
-      `Finished locally · ${publishedContract.segments.length} timed segment${publishedContract.segments.length === 1 ? "" : "s"}${run.alignmentRequested ? " · alignment completed" : ""}${run.diarizationRequested ? ` · ${observedSpeakerCount} speaker${observedSpeakerCount === 1 ? "" : "s"} (tentative automatic count)` : ""}${run.translationRequested ? " · translation completed" : ""}.`,
-      100,
+      `Finished locally · ${publishedContract.segments.length} timed passage${publishedContract.segments.length === 1 ? "" : "s"}${run.alignmentRequested ? ` · ${run.translationRequested ? "word times are not kept after translation" : "word times are in the Native JSON file"}` : ""}${run.diarizationRequested ? ` · about ${observedSpeakerCount} speaker${observedSpeakerCount === 1 ? "" : "s"}` : ""}${run.translationRequested ? " · translated" : ""}.`,
     );
   } catch (error) {
     if (run.cancelRequested || error instanceof BrowserCancellationError) {
-      elements.transcript.textContent = "Browser workflow cancelled.";
-      setBrowserStatus("Browser workflow cancelled.");
+      elements.transcript.textContent = "Cancelled. Press Run to start again.";
+      setBrowserStatus("Browser workflow cancelled. Your file is still selected.");
     } else {
       console.error(error);
-      elements.transcript.textContent = "No browser result produced.";
-      setBrowserStatus(`Browser workflow failed: ${formatError(error)}`);
+      elements.transcript.textContent = "No transcript was made. The message under the Run button says why.";
+      setBrowserStatus(`Stopped: ${explainError(error)}`);
     }
   } finally {
     if (activeBrowserRun === run) {
@@ -547,31 +645,34 @@ function handleBrowserProgress(run, update) {
   if (!update || typeof update !== "object") {
     return;
   }
-  const message = typeof update.message === "string" ? update.message : "Running browser transcription…";
-  setBrowserStatus(message, browserProgressValue(update));
+  if (update.stage === "model") {
+    showModelLoad(run.downloads.transcription, update.detail, run.model.label, WHISPER_DOWNLOAD_MB[run.model.label]);
+  } else {
+    setBrowserStatus("Transcribing on your graphics card…", "busy");
+  }
 }
 
-function browserProgressValue(update) {
-  if (update.stage === "decode") {
-    return 5;
+/**
+ * A model arrives as several files at once, each reporting its own progress. Sum them
+ * against the expected size so the bar moves once from start to end.
+ */
+function showModelLoad(files, detail, label, expectedMegabytes = 0) {
+  if (detail?.status === "progress" && Number.isFinite(detail.loaded) && Number.isFinite(detail.total)) {
+    files.set(detail.file, { loaded: detail.loaded, total: detail.total });
   }
-  if (update.stage === "transcribe") {
-    return 92;
+  let loaded = 0;
+  let total = 0;
+  for (const file of files.values()) {
+    loaded += file.loaded;
+    total += file.total;
   }
-  if (update.stage !== "model") {
-    return null;
+  total = Math.max(total, expectedMegabytes * 1e6);
+  const complete = total > 0 && loaded >= total * 0.98;
+  if (loaded === 0 || complete) {
+    setBrowserStatus(complete ? `Preparing ${label}…` : `Loading ${label}…`, "busy");
+    return;
   }
-
-  const detail = update.detail;
-  if (!detail || typeof detail !== "object") {
-    return 12;
-  }
-  if (detail.status === "done" || detail.status === "ready") {
-    return 90;
-  }
-
-  const normalized = normalizeProgress(detail.progress, detail.loaded, detail.total);
-  return 12 + normalized * 0.76;
+  setBrowserStatus(`Loading ${label}…`, (loaded / total) * 100, `${Math.round(loaded / 1e6)} of about ${Math.round(total / 1e6)} MB`);
 }
 
 function toNativeContract(result, file) {
@@ -683,6 +784,17 @@ function hasMatchingSegmentIdentityAndTiming(sourceContract, translatedContract)
   );
 }
 
+/**
+ * Chrome can restart its GPU process while it starts up. The first adapter request then
+ * returns nothing, although WebGPU works a moment later, so ask a second time.
+ */
+async function supportsWithRetry(check) {
+  if (await check()) return true;
+  if (!("gpu" in navigator)) return false;
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  return check();
+}
+
 function settledSupport(result, capability) {
   if (result.status === "fulfilled") {
     return result.value;
@@ -695,16 +807,19 @@ function handleBrowserDiarizationProgress(run, update) {
   if (run !== activeBrowserRun || run.cancelRequested) {
     return;
   }
-  const message = typeof update?.message === "string" ? update.message : "Running browser diarization…";
-  setBrowserStatus(message, update?.stage === "decode" ? 93 : 95);
+  const message = typeof update?.message === "string" ? update.message : "Working out who spoke when…";
+  setBrowserStatus(message, "busy");
 }
 
 function handleBrowserTranslationProgress(run, update) {
   if (run !== activeBrowserRun || run.cancelRequested) {
     return;
   }
-  const message = typeof update?.message === "string" ? update.message : "Running browser translation…";
-  setBrowserStatus(message, update?.stage === "model" ? 96 : 99);
+  if (update?.stage === "model") {
+    showModelLoad(run.downloads.translation, update.detail, "the translation model", TRANSLATION_DOWNLOAD_MB);
+  } else {
+    setBrowserStatus("Translating on your graphics card…", "busy");
+  }
 }
 
 function selectedBrowserTranslationPair() {
@@ -758,68 +873,151 @@ function renderBrowserResult(contract) {
     elements.segmentRows.append(row);
   }
   elements.segmentTableWrap.hidden = contract.segments.length === 0;
-}
-
-function updateNativeVisibility() {
-  elements.charAlignmentRow.hidden = !elements.nativeAlign.checked;
-  elements.nativeCharAlign.disabled = !elements.nativeAlign.checked;
-  elements.diarizationOptions.hidden = !elements.nativeDiarize.checked;
-  elements.translationOptions.hidden = !elements.nativeTranslate.checked;
-  updateNativeCommand();
+  elements.segmentTable.classList.toggle("no-speakers", !contract.segments.some((segment) => segment.speaker));
 }
 
 function updateNativeCommand() {
-  updateNativeVisibilityOnly();
-  const args = ["native-whisperx", "transcribe", shellQuote(elements.nativeInput.value.trim() || "input.wav")];
-  pushOption(args, "--model", elements.nativeModel.value.trim() || "small");
-  pushOption(args, "--device", elements.nativeDevice.value);
+  updateNativeVisibility();
+  // Each entry is one line of the shown command, so a flag stays next to its value.
+  const lines = [["native-whisperx", "transcribe", shellQuote(inputPath())]];
+  pushOption(lines, "--model", elements.nativeModel.value.trim() || "small");
+  pushOption(lines, "--device", elements.nativeDevice.value);
   if (elements.nativeLanguage.value) {
-    pushOption(args, "--language", elements.nativeLanguage.value);
+    pushOption(lines, "--language", elements.nativeLanguage.value);
   }
 
   if (!elements.nativeAlign.checked) {
-    args.push("--no-align");
-  } else if (elements.nativeCharAlign.checked) {
-    args.push("--return-char-alignments");
+    lines.push(["--no-align"]);
+  } else {
+    if (elements.alignmentModel.value.trim()) {
+      pushOption(lines, "--align-model", elements.alignmentModel.value.trim());
+    }
+    if (elements.nativeCharAlign.checked) {
+      lines.push(["--return-char-alignments"]);
+    }
   }
 
   if (elements.nativeDiarize.checked) {
-    args.push("--diarize");
-    pushNumberOption(args, "--min-speakers", elements.minSpeakers.value);
-    pushNumberOption(args, "--max-speakers", elements.maxSpeakers.value);
+    lines.push(["--diarize"]);
+    pushNumberOption(lines, "--min-speakers", elements.minSpeakers.value);
+    pushNumberOption(lines, "--max-speakers", elements.maxSpeakers.value);
   }
 
   if (elements.nativeTranslate.checked) {
-    args.push("--task", "translate");
-    pushOption(args, "--translation-model", elements.translationModel.value.trim() || "Helsinki-NLP/opus-mt-de-en");
-    pushOption(args, "--translation-source-language", elements.translationSource.value.trim() || "de");
-    pushOption(args, "--translation-target-language", elements.translationTarget.value.trim() || "en");
+    lines.push(["--task", "translate"]);
+    pushOption(lines, "--translation-model", translationModelId());
+    pushOption(lines, "--translation-source-language", translationSource());
+    pushOption(lines, "--translation-target-language", translationTarget());
   }
 
   const formats = [...document.querySelectorAll('input[name="native-format"]:checked')].map((input) => input.value);
   for (const format of formats.length > 0 ? formats : ["json"]) {
-    args.push("--format", format);
+    lines.push(["--format", format]);
   }
 
-  elements.nativeCommand.textContent = wrapCommand(args);
-  elements.summaryAlign.textContent = elements.nativeAlign.checked ? "Enabled" : "Off";
-  elements.summaryDiarize.textContent = elements.nativeDiarize.checked ? "Enabled" : "Off";
+  elements.nativeCommand.textContent = lines.map((line) => line.join(" ")).join(" \\\n  ");
+  elements.summaryAlign.textContent = elements.nativeAlign.checked ? "On" : "Off";
+  elements.summaryDiarize.textContent = elements.nativeDiarize.checked ? "On" : "Off";
   elements.summaryTranslate.textContent = elements.nativeTranslate.checked
-    ? `${elements.translationSource.value.trim() || "de"} → ${elements.translationTarget.value.trim() || "en"}`
+    ? `${translationSource()} → ${translationTarget()}`
     : "Off";
+  elements.copyStatus.textContent = "";
+
+  updateInstallCommand();
+  const problems = nativeCommandProblems();
+  elements.commandProblems.hidden = problems.length === 0;
+  elements.commandProblems.textContent = problems.join(" ");
+  elements.copyCommand.disabled = problems.length > 0;
+  const hint = nativeCommandHint(formats);
+  elements.commandHint.hidden = hint === "";
+  elements.commandHint.textContent = hint;
 }
 
-function updateNativeVisibilityOnly() {
-  elements.charAlignmentRow.hidden = !elements.nativeAlign.checked;
-  elements.nativeCharAlign.disabled = !elements.nativeAlign.checked;
+/** Combinations that native-whisperx rejects, or that contradict each other. */
+function nativeCommandProblems() {
+  const problems = [];
+  const minimum = positiveInteger(elements.minSpeakers.value);
+  const maximum = positiveInteger(elements.maxSpeakers.value);
+  if (elements.nativeDiarize.checked && minimum && maximum && minimum > maximum) {
+    problems.push("The minimum number of speakers is higher than the maximum.");
+  }
+  if (elements.nativeTranslate.checked) {
+    const pair = opusLanguagePair(translationModelId());
+    if (pair && (pair.source !== translationSource() || pair.target !== translationTarget())) {
+      problems.push(`This translation model goes from ${languageName(pair.source)} to ${languageName(pair.target)}. Set source and target to ${pair.source} and ${pair.target}, or name another model.`);
+    }
+    if (elements.nativeLanguage.value && elements.nativeLanguage.value !== translationSource()) {
+      problems.push(`The recording is set to ${languageName(elements.nativeLanguage.value)}, but the translation starts from ${languageName(translationSource())}. Make them the same.`);
+    }
+  }
+  return problems;
+}
+
+function languageName(code) {
+  return languageLabel(code).split(" · ")[0];
+}
+
+function nativeCommandHint(formats) {
+  const hints = [];
+  const language = elements.nativeLanguage.value || (elements.nativeTranslate.checked ? translationSource() : "");
+  if (elements.nativeAlign.checked && !elements.alignmentModel.value.trim() && language && language !== "en") {
+    hints.push("Word times will be poor: the default alignment model only knows English. Name a model for your language or turn alignment off.");
+  }
+  if (formats.length === 0) {
+    hints.push("No output file is selected, so the command writes JSON.");
+  }
+  return hints.join(" ");
+}
+
+function updateInstallCommand() {
+  const device = elements.nativeDevice.value;
+  elements.nativeDeviceHint.textContent = {
+    auto: "Uses a GPU if the installed program supports it.",
+    cpu: "Works everywhere, and is the slowest.",
+    cuda: "Needs the CUDA build shown under Install.",
+    metal: "Needs the Metal build shown under Install.",
+  }[device];
+  // The released crate has no Metal feature yet, so Metal installs from the repository.
+  elements.installCommand.textContent = device === "metal"
+    ? "cargo install --git https://github.com/moritzbrantner/native-whisperx native-whisperx-cli --features metal"
+    : `cargo install native-whisperx-cli${device === "cuda" ? " --features cuda" : ""}`;
+  elements.installExtra.textContent = { cuda: " and the NVIDIA CUDA toolkit", metal: ", Bun and macOS" }[device] ?? "";
+}
+
+function updateNativeVisibility() {
+  elements.alignmentOptions.hidden = !elements.nativeAlign.checked;
   elements.diarizationOptions.hidden = !elements.nativeDiarize.checked;
   elements.translationOptions.hidden = !elements.nativeTranslate.checked;
+}
+
+function inputPath() {
+  const path = elements.nativeInput.value.trim() || "input.wav";
+  // A leading dash would be read as an option.
+  return path.startsWith("-") ? `./${path}` : path;
+}
+
+function translationModelId() {
+  return elements.translationModel.value.trim() || "Helsinki-NLP/opus-mt-de-en";
+}
+
+function translationSource() {
+  return elements.translationSource.value.trim() || "de";
+}
+
+function translationTarget() {
+  return elements.translationTarget.value.trim() || "en";
+}
+
+/** OPUS-MT model names end in their two languages, as in opus-mt-de-en. */
+function opusLanguagePair(modelId) {
+  const match = /opus-mt-([a-z]{2,3})-([a-z]{2,3})$/.exec(modelId.trim());
+  return match ? { source: match[1], target: match[2] } : null;
 }
 
 function restoreHfToken() {
   // Remove credentials saved by older versions; tokens now live only in the input.
   try { window.localStorage.removeItem(HF_TOKEN_STORAGE_KEY); } catch { /* Storage may be disabled. */ }
-  setHfTokenStatus("Token is kept only for this setup request.");
+  setHfTokenStatus("");
 }
 function clearSavedHfToken() {
   elements.hfToken.value = "";
@@ -832,30 +1030,35 @@ function setHfTokenStatus(message) {
   elements.hfTokenStatus.textContent = message;
 }
 
-async function copyNativeCommand() {
-  const text = elements.nativeCommand.textContent.replace(/ \\\n  /g, " ");
+async function copyText(text, button, status, confirmation) {
+  status.hidden = false;
   try {
     await navigator.clipboard.writeText(text);
-    elements.copyStatus.textContent = "Command copied.";
+    status.textContent = confirmation;
   } catch (error) {
     console.error(error);
-    elements.copyStatus.textContent = "Could not access the clipboard. Select and copy the command manually.";
+    status.textContent = "The browser blocked the clipboard. Select the text and copy it yourself.";
+    return;
+  }
+  button.dataset.label ??= button.textContent;
+  button.textContent = "Copied";
+  setTimeout(() => { button.textContent = button.dataset.label; }, 2000);
+}
+
+function pushOption(lines, flag, value) {
+  lines.push([flag, shellQuote(value)]);
+}
+
+function pushNumberOption(lines, flag, rawValue) {
+  const value = positiveInteger(rawValue);
+  if (value) {
+    lines.push([flag, String(value)]);
   }
 }
 
-function wrapCommand(args) {
-  return args.map((arg, index) => (index === 0 ? arg : `\\\n  ${arg}`)).join(" ");
-}
-
-function pushOption(args, flag, value) {
-  args.push(flag, shellQuote(value));
-}
-
-function pushNumberOption(args, flag, rawValue) {
+function positiveInteger(rawValue) {
   const value = Number.parseInt(rawValue, 10);
-  if (Number.isInteger(value) && value > 0) {
-    args.push(flag, String(value));
-  }
+  return Number.isInteger(value) && value > 0 ? value : null;
 }
 
 function shellQuote(value) {
@@ -936,15 +1139,18 @@ function downloadText(fileName, content, type) {
   URL.revokeObjectURL(url);
 }
 
-function setBrowserStatus(message, progress = null) {
-  elements.browserStatus.textContent = message;
+/** `progress` is a percentage, "busy" for a step of unknown length, or null when idle. */
+function setBrowserStatus(message, progress = null, detail = "") {
+  // Unchanged text would make screen readers repeat it for every progress event.
+  if (elements.browserStatus.textContent !== message) elements.browserStatus.textContent = message;
+  elements.browserProgress.hidden = progress === null;
   if (Number.isFinite(progress)) {
-    elements.browserProgress.hidden = false;
     elements.browserProgress.value = clamp(progress, 0, 100);
   } else {
-    elements.browserProgress.hidden = true;
-    elements.browserProgress.value = 0;
+    elements.browserProgress.removeAttribute("value");
   }
+  elements.progressDetail.hidden = detail === "";
+  elements.progressDetail.textContent = detail;
 }
 
 function throwIfCancelled(run) {
@@ -954,17 +1160,6 @@ function throwIfCancelled(run) {
 }
 
 class BrowserCancellationError extends Error {}
-
-function normalizeProgress(progress, loaded, total) {
-  if (Number.isFinite(progress)) {
-    const value = progress > 1 ? progress / 100 : progress;
-    return clamp(value, 0, 1);
-  }
-  if (Number.isFinite(loaded) && Number.isFinite(total) && total > 0) {
-    return clamp(loaded / total, 0, 1);
-  }
-  return 0;
-}
 
 function formatBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes < 1024) {
@@ -980,8 +1175,15 @@ function formatBytes(bytes) {
   return `${value.toFixed(value >= 10 ? 1 : 2)} ${unit}`;
 }
 
-function formatError(error) {
-  return error instanceof Error && error.message ? error.message : String(error);
+function explainError(error) {
+  const message = error instanceof Error && error.message ? error.message : String(error);
+  if (/failed to fetch|networkerror|load failed|dynamically imported module/i.test(message)) {
+    return "a model could not be downloaded. Check your connection, then press Run again.";
+  }
+  if (/out of memory|allocation failed|device (was |is )?lost/i.test(message)) {
+    return "the graphics card ran out of memory. Close other tabs or choose a smaller Whisper model under Model settings.";
+  }
+  return message;
 }
 
 function stripExtension(value) {
