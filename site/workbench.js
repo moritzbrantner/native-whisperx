@@ -150,9 +150,9 @@ async function initialize() {
   updateBrowserAlignmentControls();
   audioDecodeReady = supportsBrowserAudioDecode();
   const [transcriptionSupport, diarizationSupport, translationSupport] = await Promise.allSettled([
-    supportsBrowserTranscription(),
+    supportsWithRetry(supportsBrowserTranscription),
     supportsBrowserCommunityDiarization(),
-    supportsBrowserTranslation(),
+    supportsWithRetry(supportsBrowserTranslation),
   ]);
   webGpuReady = settledSupport(transcriptionSupport, "browser transcription");
   diarizationReady =
@@ -782,6 +782,17 @@ function hasMatchingSegmentIdentityAndTiming(sourceContract, translatedContract)
       );
     })
   );
+}
+
+/**
+ * Chrome can restart its GPU process while it starts up. The first adapter request then
+ * returns nothing, although WebGPU works a moment later, so ask a second time.
+ */
+async function supportsWithRetry(check) {
+  if (await check()) return true;
+  if (!("gpu" in navigator)) return false;
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  return check();
 }
 
 function settledSupport(result, capability) {
