@@ -3,7 +3,9 @@
 set -euo pipefail
 AUDIO_WORKTREE="$1"
 BUILD_ROOT="$2"
-FOUNDATION_REV="9a162dfd44d3cae7f88ad993de79defc0ac94cd6"
+# Must equal the moenarch-foundation revision that audio-analysis declares in
+# .coding-tooling.source-deps.json at AUDIO_ANALYSIS_REV.
+FOUNDATION_REV="60b4392d0ccec248ddb18004e8a225f9d82d2be6"
 TOOLING_REV="c9e071995abf65d2326930efb05e47e585af0efd"
 command -v wasm-pack >/dev/null || { echo 'wasm-pack 0.14.0 is required to prepare browser alignment.' >&2; exit 1; }
 command -v bun >/dev/null || { echo 'Bun is required to prepare browser alignment.' >&2; exit 1; }
