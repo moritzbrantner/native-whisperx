@@ -54,10 +54,7 @@ function captureEvidence() {
       decodedExactlyOnce: audioDecodeCount === 1,
       finishedLocally: browserStatus.startsWith("Finished locally"),
       transcriptProduced:
-        transcript.length > 0 &&
-        transcript !== "No browser result yet." &&
-        transcript !== "No browser result produced." &&
-        transcript !== "Browser transcription cancelled.",
+        transcript.length > 0 && documentRef.documentElement.dataset.transcriptProduced === "true",
       timedSegmentsProduced: timedSegmentCount > 0,
       projectionsAvailable: Boolean(downloads && !downloads.hidden),
       nativeJsonAvailable: availableFormats.includes("native-json"),
@@ -124,13 +121,15 @@ function hasRenderedSpeaker(row) {
 
 function hasValidRenderedTiming(row) {
   const value = row.cells?.[0]?.textContent?.trim() ?? "";
-  const match = /^(\d+):(\d+(?:\.\d+)?)\s+–\s+(\d+):(\d+(?:\.\d+)?)$/.exec(value);
+  const match = /^(\d+):(\d+):(\d+(?:\.\d+)?)\s+–\s+(\d+):(\d+):(\d+(?:\.\d+)?)$/.exec(value);
   if (!match) {
     return false;
   }
 
-  const startSeconds = Number(match[1]) * 60 + Number(match[2]);
-  const endSeconds = Number(match[3]) * 60 + Number(match[4]);
+  const seconds = (offset) =>
+    Number(match[offset]) * 3600 + Number(match[offset + 1]) * 60 + Number(match[offset + 2]);
+  const startSeconds = seconds(1);
+  const endSeconds = seconds(4);
   return Number.isFinite(startSeconds) && Number.isFinite(endSeconds) && endSeconds >= startSeconds;
 }
 

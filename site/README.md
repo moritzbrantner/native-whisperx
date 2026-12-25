@@ -7,7 +7,12 @@ The root page is a user-facing project surface. `workbench.html` is the speech
 workflow workbench. The old `/transcribe/` entry point redirects to the browser
 preview inside that workbench. File selection and compatible task checkboxes are the
 primary work surface. Model settings and the secondary native command composer
-start collapsed; local-only alignment remains explicitly unavailable.
+start collapsed. `#native-workflow` in the URL opens the composer.
+
+`assets/sample-jfk-1961.mp3` is the sample clip: 11 seconds of John F. Kennedy's
+1961 inaugural address, a public domain recording, taken from the whisper.cpp
+samples and re-encoded as MP3. The subtitle shown on the root page is the real
+result of the browser preview with Whisper Tiny on that clip.
 
 ## Workbench model
 
@@ -21,7 +26,7 @@ that every native capability already executes inside WebAssembly:
    - optional deterministic anonymous-speaker diarization through the pinned `audio-analysis-speakers-wasm` browser adapter
    - optional curated German ↔ English post-ASR translation through the pinned `platform-packages` WebGPU adapter
    - speaker-labelled and translated Native JSON, TXT, SRT, and WebVTT projection with source timing preserved
-   - alignment reported explicitly as unavailable in the browser slice
+   - word alignment for English and German on the CPU through WebAssembly
    - no silent server or Python inference fallback; ASR/translation remain WebGPU-only
 2. **Full native workflow composer**
    - native Whisper transcription
