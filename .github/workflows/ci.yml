@@ -107,7 +107,7 @@ jobs:
         uses: ./.github/actions/activate-source-deps
 
       - name: Install FFmpeg runtime
-        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@9c794cb35bed84d155b26557b1b1c77ea1ece69d # main
+        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@2e5f88197cc3066427e75994677a8fc0074f9c55 # main
         with:
           packages: ffmpeg
 
@@ -186,7 +186,7 @@ jobs:
         uses: ./.github/actions/activate-source-deps
 
       - name: Install FFmpeg runtime
-        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@9c794cb35bed84d155b26557b1b1c77ea1ece69d # main
+        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@2e5f88197cc3066427e75994677a8fc0074f9c55 # main
         with:
           packages: ffmpeg
 
