@@ -83,6 +83,10 @@ struct PlainTranscribeProgress;
 
 impl TranscriptionProgressObserver for PlainTranscribeProgress {
     fn observe(&mut self, event: TranscriptionProgressEvent) {
+        // One line per window or segment would bury the events that matter in a log.
+        if matches!(event, TranscriptionProgressEvent::TaskProgress { .. }) {
+            return;
+        }
         eprintln!("{}", plain_progress_line(&event));
     }
 }
@@ -160,6 +164,16 @@ fn plain_progress_line(event: &TranscriptionProgressEvent) -> String {
             "progress task start file={} task={}",
             file_index + 1,
             progress_task_name(*task)
+        ),
+        TranscriptionProgressEvent::TaskProgress {
+            file_index,
+            task,
+            fraction,
+        } => format!(
+            "progress task running file={} task={} percent={:.0}",
+            file_index + 1,
+            progress_task_name(*task),
+            fraction * 100.0
         ),
         TranscriptionProgressEvent::TaskEnd {
             file_index,

@@ -163,6 +163,9 @@ application model/cache directory and Candle device preference, downloads
 missing Hugging Face assets unless `model_cache_only` is set, and reuses loaded
 models. With `translate_transcription_with_control`, resolution, download,
 load, reuse, and ordered-leg facts use the public Transcription Progress Stream.
+`TaskProgress` events give the finished share of transcription, alignment,
+built-in speaker detection and translation. Consumers must not assume that every
+task reports it: decoding, VAD, downloads and pyannote diarization do not.
 
 Native plan execution never mutates the borrowed source pipeline response,
 including when resolution, loading, or inference fails. Cancellation is

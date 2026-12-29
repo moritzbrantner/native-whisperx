@@ -302,7 +302,8 @@ pub fn translate_timed_text_with_control(
         if cancellation.is_cancelled() {
             return Ok(cancelled_translation(file_index, input, observer, started));
         }
-        for (segment, text) in source.segments.iter().zip(&mut texts) {
+        let segment_count = texts.len();
+        for (position, (segment, text)) in source.segments.iter().zip(&mut texts).enumerate() {
             if cancellation.is_cancelled() {
                 return Ok(cancelled_translation(file_index, input, observer, started));
             }
@@ -331,6 +332,12 @@ pub fn translate_timed_text_with_control(
                     return Err(error);
                 }
             };
+            let finished_legs = leg_index as f64 + (position + 1) as f64 / segment_count as f64;
+            observer.observe(TranscriptionProgressEvent::TaskProgress {
+                file_index,
+                task: TranscriptionProgressTask::Translation,
+                fraction: finished_legs / plan.legs().len() as f64,
+            });
         }
         if cancellation.is_cancelled() {
             return Ok(cancelled_translation(file_index, input, observer, started));

@@ -3,8 +3,9 @@ use native_whisperx::{
     translate_timed_text, translate_timed_text_with_control, translate_transcription,
     translate_transcription_with_control, CancellationHandle, CuratedLanguage,
     SegmentTranslationProvider, TranscriptionProgressEvent, TranscriptionProgressObserver,
-    TranslatedTranscriptionOutcome, TranslatedTranscriptionResult, TranslationError,
-    TranslationLeg, TranslationModelError, TranslationPlan, TranslationPlanProvenance,
+    TranscriptionProgressTask, TranslatedTranscriptionOutcome, TranslatedTranscriptionResult,
+    TranslationError, TranslationLeg, TranslationModelError, TranslationPlan,
+    TranslationPlanProvenance,
 };
 use serde_json::json;
 use std::path::PathBuf;
@@ -69,6 +70,19 @@ fn direct_and_pivot_translation_emit_ordered_leg_progress() {
             outcome,
             TranslatedTranscriptionOutcome::Completed(_)
         ));
+        let fractions = progress
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                TranscriptionProgressEvent::TaskProgress { task, fraction, .. } => {
+                    assert_eq!(*task, TranscriptionProgressTask::Translation);
+                    Some(*fraction)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(fractions.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(fractions.last(), Some(&1.0));
         let starts = progress
             .events
             .iter()

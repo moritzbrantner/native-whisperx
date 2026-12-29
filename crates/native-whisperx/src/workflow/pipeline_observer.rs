@@ -156,6 +156,18 @@ impl TranscriptionPipelineObserver for NativePipelineProgressObserver<'_, '_> {
         }
     }
 
+    fn stage_progress(&mut self, stage: &str, fraction: f64) {
+        if let (Some(progress), Some(task)) = (&mut self.progress, Self::progress_task(stage)) {
+            progress
+                .observer
+                .observe(TranscriptionProgressEvent::TaskProgress {
+                    file_index: progress.file_index,
+                    task,
+                    fraction,
+                });
+        }
+    }
+
     fn cancellation_requested(&self) -> bool {
         self.progress
             .as_ref()
