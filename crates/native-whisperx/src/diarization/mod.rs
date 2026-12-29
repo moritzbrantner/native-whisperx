@@ -12,8 +12,9 @@ use audio_analysis_speakers::{
 };
 #[cfg(feature = "diarization")]
 use audio_analysis_transcription::{
-    DiarizationOptions, LoadedAudio, NativeSpeakerDiarizationProvider, SpeakerDiarizationResponse,
-    TranscriptDiarizationProvider,
+    DiarizationOptions, LoadedAudio, NativeSpeakerDiarizationProvider,
+    NoopTranscriptionPipelineObserver, SpeakerDiarizationResponse, TranscriptDiarizationProvider,
+    TranscriptionPipelineObserver,
 };
 
 #[cfg(feature = "diarization")]
@@ -149,6 +150,17 @@ impl TranscriptDiarizationProvider for ConfiguredNativeDiarizationProvider {
         transcript: &media_core::TranscriptionContract,
         options: &DiarizationOptions,
     ) -> media_core::Result<SpeakerDiarizationResponse> {
+        let mut observer = NoopTranscriptionPipelineObserver;
+        self.diarize_with_observer(audio, transcript, options, &mut observer)
+    }
+
+    fn diarize_with_observer(
+        &mut self,
+        audio: LoadedAudio,
+        transcript: &media_core::TranscriptionContract,
+        options: &DiarizationOptions,
+        observer: &mut dyn TranscriptionPipelineObserver,
+    ) -> media_core::Result<SpeakerDiarizationResponse> {
         let mut response = if options.is_pyannote_model() {
             // Pyannote already computes global speaker embeddings for VBx clustering. Keep
             // them in the internal response so the same representation can be reused for
@@ -157,7 +169,8 @@ impl TranscriptDiarizationProvider for ConfiguredNativeDiarizationProvider {
             let mut execution_options = options.clone();
             execution_options.return_speaker_embeddings = true;
             let mut provider = NativeSpeakerDiarizationProvider;
-            let mut response = provider.diarize(audio, transcript, &execution_options)?;
+            let mut response =
+                provider.diarize_with_observer(audio, transcript, &execution_options, observer)?;
             if let Some(library) = self.speaker_library.library() {
                 identify_pyannote_speakers(&mut response, &library)?;
             }
@@ -166,7 +179,7 @@ impl TranscriptDiarizationProvider for ConfiguredNativeDiarizationProvider {
             diarize_with_speaker_library(audio, transcript, options, library)?
         } else {
             let mut provider = NativeSpeakerDiarizationProvider;
-            provider.diarize(audio, transcript, options)?
+            provider.diarize_with_observer(audio, transcript, options, observer)?
         };
         response
             .diagnostics

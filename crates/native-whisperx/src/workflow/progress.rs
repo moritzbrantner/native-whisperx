@@ -135,6 +135,13 @@ pub enum TranscriptionProgressEvent {
         file_index: usize,
         task: TranscriptionProgressTask,
     },
+    /// Finished share of a running task, from 0 to 1. Tasks that cannot measure
+    /// their work, such as decoding or model-backed diarization, never report it.
+    TaskProgress {
+        file_index: usize,
+        task: TranscriptionProgressTask,
+        fraction: f64,
+    },
     TaskEnd {
         file_index: usize,
         task: TranscriptionProgressTask,

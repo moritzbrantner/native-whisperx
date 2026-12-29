@@ -385,6 +385,7 @@ mod tests {
                 provider: self.provider_id().to_string(),
                 model_id: request.model_id.clone(),
             });
+            observer.stage_progress("asr", 0.5);
             self.transcribe(request)
         }
     }
@@ -603,6 +604,13 @@ mod tests {
             .contains(&TranscriptionProgressEvent::TaskStart {
                 file_index: 0,
                 task: TranscriptionProgressTask::Decode,
+            }));
+        assert!(progress
+            .events
+            .contains(&TranscriptionProgressEvent::TaskProgress {
+                file_index: 0,
+                task: TranscriptionProgressTask::Asr,
+                fraction: 0.5,
             }));
         let positions = progress
             .events

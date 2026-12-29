@@ -6,19 +6,19 @@
       {
         "package": "moenarch-audio-analysis-io",
         "git": "https://github.com/moritzbrantner/audio-analysis",
-        "rev": "e1c27a65dc7ee23872554f745868791f5af4b0f2",
+        "rev": "c5eda3732ded939c99e6e07cf6f340d7cce93cdc",
         "localPath": "../audio-analysis/crates/audio/audio-analysis-io"
       },
       {
         "package": "moenarch-audio-analysis-speakers",
         "git": "https://github.com/moritzbrantner/audio-analysis",
-        "rev": "e1c27a65dc7ee23872554f745868791f5af4b0f2",
+        "rev": "c5eda3732ded939c99e6e07cf6f340d7cce93cdc",
         "localPath": "../audio-analysis/crates/audio/audio-analysis-speakers"
       },
       {
         "package": "moenarch-audio-analysis-transcription",
         "git": "https://github.com/moritzbrantner/audio-analysis",
-        "rev": "e1c27a65dc7ee23872554f745868791f5af4b0f2",
+        "rev": "c5eda3732ded939c99e6e07cf6f340d7cce93cdc",
         "localPath": "../audio-analysis/crates/audio/audio-analysis-transcription"
       },
       {
