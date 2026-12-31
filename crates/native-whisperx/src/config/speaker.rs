@@ -31,5 +31,23 @@ pub struct SpeakerCorrectionRequest {
     pub speaker_id: Option<String>,
     pub ranges: Vec<SpeakerCorrectionRange>,
     pub speaker_directory: SpeakerDirectorySelection,
+    /// The model the recording was diarized with, which is the model of the
+    /// Speaker Library the correction goes into. `None` is the spectral
+    /// baseline.
+    pub speaker_embedding_model: Option<OnnxSpeakerEmbeddingModel>,
     pub output: OutputConfig,
+}
+
+/// An ONNX speaker embedding model, as given to the transcription that
+/// diarized with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OnnxSpeakerEmbeddingModel {
+    /// The `.onnx` file, a directory that holds it, or a model bundle.
+    pub bundle: PathBuf,
+    /// Name of the model file in `bundle`. Defaults to `model.onnx`.
+    pub model_file: Option<String>,
+    /// Number of values in one embedding.
+    pub dimension: usize,
+    /// Sample rate the model expects. Defaults to 16 kHz.
+    pub sample_rate: Option<u32>,
 }
