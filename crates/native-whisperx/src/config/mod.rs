@@ -64,7 +64,7 @@ pub use selection::{
     AutomaticWorkflowSelection, AutomaticWorkflowSelectionDecision,
     AutomaticWorkflowSelectionResource, ConfigSelection, ModelResourceSource,
 };
-pub use speaker::{SpeakerCorrectionReport, SpeakerCorrectionRequest};
+pub use speaker::{OnnxSpeakerEmbeddingModel, SpeakerCorrectionReport, SpeakerCorrectionRequest};
 #[cfg(feature = "translation")]
 pub use translation::NativeOpusMtTranslationProviderConfig;
 pub use translation::TranslationConfig;

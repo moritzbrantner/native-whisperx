@@ -11,9 +11,9 @@ use anyhow::Context;
 use clap::{ArgAction, Args, Subcommand};
 use native_whisperx::{
     correct_speaker, import_whisperx_json, list_speaker_profiles, rebuild_speaker_trace,
-    resolve_speaker_directory, validate_speaker_library, InputSource, OutputConfig, OutputFormat,
-    ResolvedSpeakerDirectoryScope, SpeakerCorrectionRange, SpeakerCorrectionRequest,
-    SubtitleConfig,
+    resolve_speaker_directory, validate_speaker_library, InputSource, OnnxSpeakerEmbeddingModel,
+    OutputConfig, OutputFormat, ResolvedSpeakerDirectoryScope, SpeakerCorrectionRange,
+    SpeakerCorrectionRequest, SubtitleConfig,
 };
 
 use super::resolve_cli_path_with_root;
@@ -28,7 +28,7 @@ pub(crate) struct SpeakersArgs {
 enum SpeakersCommand {
     Path(SpeakersPathArgs),
     List(SpeakersListArgs),
-    Correct(SpeakersCorrectArgs),
+    Correct(Box<SpeakersCorrectArgs>),
     Validate(SpeakersValidateArgs),
     RebuildTrace(SpeakersRebuildTraceArgs),
     Open(SpeakersOpenArgs),
@@ -64,6 +64,32 @@ struct SpeakersCorrectArgs {
     directory: SpeakerDirectoryArgs,
     #[arg(long = "range", value_parser = parse_speaker_range)]
     ranges: Vec<SpeakerCorrectionRange>,
+    /// The ONNX speaker embedding model the recording was diarized with.
+    /// Leave it out for a library of the spectral baseline.
+    #[arg(
+        long,
+        visible_alias = "speaker_embedding_bundle",
+        requires = "speaker_embedding_dim"
+    )]
+    speaker_embedding_bundle: Option<PathBuf>,
+    #[arg(
+        long,
+        visible_alias = "speaker_embedding_model_file",
+        requires = "speaker_embedding_bundle"
+    )]
+    speaker_embedding_model_file: Option<String>,
+    #[arg(
+        long,
+        visible_alias = "speaker_embedding_dim",
+        requires = "speaker_embedding_bundle"
+    )]
+    speaker_embedding_dim: Option<usize>,
+    #[arg(
+        long,
+        visible_alias = "speaker_embedding_sample_rate",
+        requires = "speaker_embedding_bundle"
+    )]
+    speaker_embedding_sample_rate: Option<u32>,
     #[arg(long = "output-dir", short = 'o', visible_alias = "output_dir")]
     output_dir: Option<PathBuf>,
     #[arg(long)]
@@ -119,7 +145,7 @@ pub(crate) fn speakers_command(args: SpeakersArgs) -> anyhow::Result<()> {
     match args.command {
         SpeakersCommand::Path(args) => speakers_path_command(args),
         SpeakersCommand::List(args) => speakers_list_command(args),
-        SpeakersCommand::Correct(args) => speakers_correct_command(args),
+        SpeakersCommand::Correct(args) => speakers_correct_command(*args),
         SpeakersCommand::Validate(args) => speakers_validate_command(args),
         SpeakersCommand::RebuildTrace(args) => speakers_rebuild_trace_command(args),
         SpeakersCommand::Open(args) => speakers_open_command(args),
@@ -143,6 +169,15 @@ fn speakers_correct_command(args: SpeakersCorrectArgs) -> anyhow::Result<()> {
         .with_context(|| format!("failed to read {}", args.transcript.display()))?;
     let transcript = import_whisperx_json(&transcript_bytes)?;
     validate_corrected_output_does_not_overwrite_source(&args)?;
+    let speaker_embedding_model = args
+        .speaker_embedding_bundle
+        .zip(args.speaker_embedding_dim)
+        .map(|(bundle, dimension)| OnnxSpeakerEmbeddingModel {
+            bundle,
+            model_file: args.speaker_embedding_model_file,
+            dimension,
+            sample_rate: args.speaker_embedding_sample_rate,
+        });
     let report = correct_speaker(SpeakerCorrectionRequest {
         transcript,
         audio: InputSource::Path { path: args.audio },
@@ -151,6 +186,7 @@ fn speakers_correct_command(args: SpeakersCorrectArgs) -> anyhow::Result<()> {
         speaker_id: args.speaker_id,
         ranges: args.ranges,
         speaker_directory: args.directory.try_into()?,
+        speaker_embedding_model,
         output: OutputConfig {
             output_dir: args.output_dir,
             formats: args.formats.iter().copied().map(Into::into).collect(),

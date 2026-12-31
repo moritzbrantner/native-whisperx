@@ -868,6 +868,25 @@ cargo run -p native-whisperx-cli --features onnx-diarization -- transcribe input
   --output-dir out
 ```
 
+A Speaker Library holds embeddings of one model, because embeddings of
+different models cannot be compared. Draft Speaker Profiles are saved with the
+model that diarized the recording, so later runs with the same model recognize
+them. A run whose model differs from the library's names nobody from it and
+saves no drafts; the report's `speakerLibraryEmbeddingModelMismatch` diagnostic
+names both models. Use the library's model, or give the other model its own
+library with `--speaker-directory`.
+
+`speakers correct` enrolls with the same model. Pass it the flags the
+transcription had; without them it enrolls with the spectral baseline:
+
+```bash
+native-whisperx speakers correct --transcript out/input.json --audio input.wav \
+  --from speaker_0 --to Alice \
+  --speaker-embedding-bundle "$SMOKE_ROOT/models/wespeaker-voxceleb-resnet34-LM/main" \
+  --speaker-embedding-model-file speaker-embedding.onnx \
+  --speaker-embedding-dim 256
+```
+
 Callers that pass explicit bundle paths own those files and their runtime setup.
 When callers pass native ASR or alignment model IDs, native-whisperx resolves
 them through the standard Hugging Face cache rather than an app-private bundle

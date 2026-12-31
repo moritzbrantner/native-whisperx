@@ -6,9 +6,9 @@ use std::{collections::BTreeMap, fs, io::ErrorKind, path::PathBuf};
 #[cfg(feature = "diarization")]
 use audio_analysis_speakers::{
     AudioRuntime, DiarizationSegment, DiarizedSpeaker, EnergyVoiceActivityDetector, SpeakerAudio,
-    SpeakerDiarizer, SpeakerEmbedding, SpeakerEmbeddingExtractor, SpeakerIdentificationOptions,
-    SpeakerLibrary, SpeakerSegmentPrediction, SpectralSpeakerEmbedder, SpeechSpan, VadOptions,
-    WindowedSpeakerDiarizer,
+    SpeakerDiarizer, SpeakerEmbedding, SpeakerEmbeddingExtractor, SpeakerEmbeddingModel,
+    SpeakerIdentificationOptions, SpeakerLibrary, SpeakerSegmentPrediction,
+    SpectralSpeakerEmbedder, SpeechSpan, VadOptions, WindowedSpeakerDiarizer,
 };
 #[cfg(feature = "diarization")]
 use audio_analysis_transcription::{
@@ -42,6 +42,10 @@ pub(crate) enum RuntimeSpeakerLibraryStatus {
 
 #[cfg(feature = "diarization")]
 impl RuntimeSpeakerLibraryStatus {
+    pub(crate) fn is_loaded(&self) -> bool {
+        matches!(self, Self::Loaded(_))
+    }
+
     pub(crate) fn library(&self) -> Option<SpeakerLibrary> {
         match self {
             Self::Loaded(library) => Some(library.library.clone()),
@@ -127,6 +131,9 @@ pub(crate) fn runtime_speaker_library_status(
 #[derive(Debug, Clone)]
 pub(crate) struct ConfiguredNativeDiarizationProvider {
     pub(crate) speaker_library: RuntimeSpeakerLibraryStatus,
+    /// Whether the run saves Draft Speaker Profiles, which are learned from
+    /// an embedding of every speaker the Speaker Library did not name.
+    pub(crate) embeds_anonymous_speakers: bool,
 }
 
 #[cfg(feature = "diarization")]
@@ -135,6 +142,7 @@ pub(crate) fn native_diarization_provider(
 ) -> Result<ConfiguredNativeDiarizationProvider, NativeWhisperxError> {
     Ok(ConfiguredNativeDiarizationProvider {
         speaker_library: runtime_speaker_library_status(config)?,
+        embeds_anonymous_speakers: crate::speaker::saves_draft_speakers(config),
     })
 }
 
@@ -175,17 +183,140 @@ impl TranscriptDiarizationProvider for ConfiguredNativeDiarizationProvider {
                 identify_pyannote_speakers(&mut response, &library)?;
             }
             response
-        } else if let Some(library) = self.speaker_library.library() {
-            diarize_with_speaker_library(audio, transcript, options, library)?
+        } else if !self.speaker_library.is_loaded() && !self.embeds_anonymous_speakers {
+            NativeSpeakerDiarizationProvider
+                .diarize_with_observer(audio, transcript, options, observer)?
+        } else if options.speaker_embedding_model_bundle.is_some() {
+            let embedder = audio_analysis_speakers::OnnxSpeakerEmbedder::from_config(
+                options.onnx_speaker_embedding_config()?,
+            )?;
+            self.diarize_with_embedder(
+                embedder,
+                WindowEmbeddings::Onnx,
+                audio,
+                transcript,
+                options,
+                observer,
+            )?
         } else {
-            let mut provider = NativeSpeakerDiarizationProvider;
-            provider.diarize_with_observer(audio, transcript, options, observer)?
+            self.diarize_with_embedder(
+                SpectralSpeakerEmbedder::default(),
+                WindowEmbeddings::SpectralBaseline,
+                audio,
+                transcript,
+                options,
+                observer,
+            )?
         };
         response
             .diagnostics
             .extend(self.speaker_library.diagnostics());
         Ok(response)
     }
+}
+
+#[cfg(feature = "diarization")]
+impl ConfiguredNativeDiarizationProvider {
+    /// Diarizes by clustering embeddings of `embedder` and names the speakers
+    /// that the Speaker Library knows. For every other speaker the response
+    /// holds an embedding from `embedder` when the run saves drafts, so that
+    /// a draft is of the model that diarized and the next run can recognize
+    /// it.
+    fn diarize_with_embedder<E: SpeakerEmbeddingExtractor>(
+        &self,
+        mut embedder: E,
+        kind: WindowEmbeddings,
+        audio: LoadedAudio,
+        transcript: &media_core::TranscriptionContract,
+        options: &DiarizationOptions,
+        observer: &mut dyn TranscriptionPipelineObserver,
+    ) -> media_core::Result<SpeakerDiarizationResponse> {
+        let library = self.speaker_library.library();
+        let model = embedder.model_info();
+        let other_model = library
+            .as_ref()
+            .and_then(SpeakerLibrary::embedding_model)
+            .filter(|library_model| **library_model != model)
+            .cloned();
+        let (mut response, audio) = match library.filter(|_| other_model.is_none()) {
+            Some(library) => {
+                validate_loaded_audio_for_diarization(&audio)?;
+                let (response, used) = diarize_with_speaker_library(
+                    embedder, kind, &audio, transcript, options, library,
+                )?;
+                embedder = used;
+                (response, self.embeds_anonymous_speakers.then_some(audio))
+            }
+            None => {
+                // The upstream provider takes the audio and builds its own
+                // embedder of the same model.
+                let kept = self.embeds_anonymous_speakers.then(|| audio.clone());
+                let response = NativeSpeakerDiarizationProvider
+                    .diarize_with_observer(audio, transcript, options, observer)?;
+                (response, kept)
+            }
+        };
+        if let Some(library_model) = other_model {
+            response
+                .diagnostics
+                .extend(other_model_diagnostics(&library_model, &model));
+        }
+        if let Some(audio) = audio {
+            embed_anonymous_speakers(&mut embedder, &audio, &mut response);
+        }
+        Ok(response)
+    }
+}
+
+/// Says that the Speaker Library named nobody because it holds another model,
+/// which models those are and what to do.
+#[cfg(feature = "diarization")]
+fn other_model_diagnostics(
+    library_model: &SpeakerEmbeddingModel,
+    run_model: &SpeakerEmbeddingModel,
+) -> [String; 2] {
+    [
+        "speakerLibraryIdentification=skipped-embedding-model-mismatch".to_string(),
+        format!(
+            "speakerLibraryEmbeddingModelMismatch={}",
+            crate::speaker::other_model_message(library_model, run_model)
+        ),
+    ]
+}
+
+/// Adds one embedding per speaker the Speaker Library did not name, from the
+/// audio of that speaker's segments. A speaker whose audio cannot be embedded
+/// stays without one: the transcript does not depend on a draft.
+#[cfg(feature = "diarization")]
+fn embed_anonymous_speakers(
+    embedder: &mut impl SpeakerEmbeddingExtractor,
+    audio: &LoadedAudio,
+    response: &mut SpeakerDiarizationResponse,
+) {
+    let mut ranges = BTreeMap::<String, Vec<crate::SpeakerCorrectionRange>>::new();
+    for segment in &response.segments {
+        if crate::speaker::is_transient_speaker_label(&segment.speaker) {
+            ranges.entry(segment.speaker.clone()).or_default().push(
+                crate::SpeakerCorrectionRange {
+                    start_seconds: f64::from(segment.start_seconds),
+                    end_seconds: f64::from(segment.end_seconds),
+                },
+            );
+        }
+    }
+    let mut embeddings = BTreeMap::new();
+    for (speaker, ranges) in ranges {
+        match crate::speaker::enroll_speaker(embedder, audio, &ranges) {
+            Ok(Some(enrollment)) => {
+                embeddings.insert(speaker, enrollment.embedding);
+            }
+            Ok(None) => {}
+            Err(error) => response.diagnostics.push(format!(
+                "speakerLibraryDraftEmbeddingFailed={speaker}: {error}"
+            )),
+        }
+    }
+    response.speaker_embeddings = Some(embeddings);
 }
 
 #[cfg(feature = "diarization")]
@@ -212,13 +343,13 @@ fn identify_pyannote_speakers(
             .push("speakerLibraryIdentification=skipped-empty".to_string());
         return Ok(());
     };
-    if embeddings
+    if let Some(run_model) = embeddings
         .values()
-        .any(|embedding| embedding.model() != library_model)
+        .map(SpeakerEmbedding::model)
+        .find(|model| *model != library_model)
     {
-        response
-            .diagnostics
-            .push("speakerLibraryIdentification=skipped-embedding-model-mismatch".to_string());
+        let diagnostics = other_model_diagnostics(library_model, run_model);
+        response.diagnostics.extend(diagnostics);
         return Ok(());
     }
 
@@ -282,125 +413,78 @@ fn identify_pyannote_speakers(
     Ok(())
 }
 
+/// The kind of model whose window embeddings are clustered. Each kind gets
+/// the settings the upstream provider uses for it without a library.
 #[cfg(feature = "diarization")]
-fn diarize_with_speaker_library(
-    audio: LoadedAudio,
+#[derive(Debug, Clone, Copy)]
+enum WindowEmbeddings {
+    SpectralBaseline,
+    Onnx,
+}
+
+#[cfg(feature = "diarization")]
+impl WindowEmbeddings {
+    fn runtime(self) -> AudioRuntime {
+        match self {
+            Self::SpectralBaseline => AudioRuntime::Heuristic,
+            Self::Onnx => AudioRuntime::Onnx,
+        }
+    }
+
+    fn settings<E, V>(
+        self,
+        diarizer: WindowedSpeakerDiarizer<E, V>,
+    ) -> media_core::Result<WindowedSpeakerDiarizer<E, V>> {
+        match self {
+            Self::SpectralBaseline => diarizer
+                .cluster_threshold(0.95)?
+                .min_speaker_evidence_seconds(0.0),
+            Self::Onnx => Ok(diarizer),
+        }
+    }
+}
+
+/// Returns the embedder with the response, for the embeddings of the speakers
+/// that `library` did not name.
+#[cfg(feature = "diarization")]
+fn diarize_with_speaker_library<E: SpeakerEmbeddingExtractor>(
+    embedder: E,
+    kind: WindowEmbeddings,
+    audio: &LoadedAudio,
     transcript: &media_core::TranscriptionContract,
     options: &DiarizationOptions,
     library: SpeakerLibrary,
-) -> media_core::Result<SpeakerDiarizationResponse> {
-    validate_loaded_audio_for_diarization(&audio)?;
-    if options.speaker_embedding_model_bundle.is_some() {
-        return diarize_with_speaker_library_and_onnx_embeddings(
-            audio, transcript, options, library,
-        );
-    }
-
+) -> media_core::Result<(SpeakerDiarizationResponse, E)> {
     let speaker_audio = SpeakerAudio::mono(&audio.samples, audio.sample_rate)?;
-    let embedder = SpectralSpeakerEmbedder::default();
-    if library_uses_other_model(&library, &embedder) {
-        return diarize_without_incompatible_library(audio, transcript, options);
-    }
     let spans = speech_spans_from_transcript_for_diarization(transcript, audio.duration_seconds())?;
-    // Same settings as the provider uses without a library.
-    let result = if spans.is_empty() {
+    let (result, embedder) = if spans.is_empty() {
         let vad = EnergyVoiceActivityDetector;
-        let mut diarizer = runtime_library_diarizer(embedder, vad, library)
-            .cluster_threshold(0.95)?
-            .speaker_bounds(options.min_speakers, options.max_speakers)?
-            .min_speaker_evidence_seconds(0.0)?;
-        SpeakerDiarizer::diarize(&mut diarizer, &speaker_audio)?
+        let mut diarizer = kind
+            .settings(runtime_library_diarizer(embedder, vad, library))?
+            .speaker_bounds(options.min_speakers, options.max_speakers)?;
+        let result = SpeakerDiarizer::diarize(&mut diarizer, &speaker_audio)?;
+        (result, diarizer.extractor)
     } else {
         let vad = TranscriptSpeechSpanVad { spans };
-        let mut diarizer = runtime_library_diarizer(embedder, vad, library)
-            .cluster_threshold(0.95)?
-            .speaker_bounds(options.min_speakers, options.max_speakers)?
-            .min_speaker_evidence_seconds(0.0)?;
-        SpeakerDiarizer::diarize(&mut diarizer, &speaker_audio)?
+        let mut diarizer = kind
+            .settings(runtime_library_diarizer(embedder, vad, library))?
+            .speaker_bounds(options.min_speakers, options.max_speakers)?;
+        let result = SpeakerDiarizer::diarize(&mut diarizer, &speaker_audio)?;
+        (result, diarizer.extractor)
     };
 
-    Ok(SpeakerDiarizationResponse {
-        accepted: true,
-        operation: "audio.speakers.diarize".to_string(),
-        model_id: options.model_id.clone(),
-        runtime: AudioRuntime::Heuristic,
-        segments: stable_speaker_predictions_from_diarization(result.segments)?,
-        speaker_embeddings: None,
-        diagnostics: Vec::new(),
-    })
-}
-
-#[cfg(all(feature = "diarization", feature = "onnx-diarization"))]
-fn diarize_with_speaker_library_and_onnx_embeddings(
-    audio: LoadedAudio,
-    transcript: &media_core::TranscriptionContract,
-    options: &DiarizationOptions,
-    library: SpeakerLibrary,
-) -> media_core::Result<SpeakerDiarizationResponse> {
-    let config = options.onnx_speaker_embedding_config()?;
-    let speaker_audio = SpeakerAudio::mono(&audio.samples, audio.sample_rate)?;
-    let embedder = audio_analysis_speakers::OnnxSpeakerEmbedder::from_config(config)?;
-    if library_uses_other_model(&library, &embedder) {
-        return diarize_without_incompatible_library(audio, transcript, options);
-    }
-    let spans = speech_spans_from_transcript_for_diarization(transcript, audio.duration_seconds())?;
-    // Same settings as the provider uses without a library.
-    let result = if spans.is_empty() {
-        let vad = EnergyVoiceActivityDetector;
-        let mut diarizer = runtime_library_diarizer(embedder, vad, library)
-            .speaker_bounds(options.min_speakers, options.max_speakers)?;
-        SpeakerDiarizer::diarize(&mut diarizer, &speaker_audio)?
-    } else {
-        let vad = TranscriptSpeechSpanVad { spans };
-        let mut diarizer = runtime_library_diarizer(embedder, vad, library)
-            .speaker_bounds(options.min_speakers, options.max_speakers)?;
-        SpeakerDiarizer::diarize(&mut diarizer, &speaker_audio)?
-    };
-    Ok(SpeakerDiarizationResponse {
-        accepted: true,
-        operation: "audio.speakers.diarize".to_string(),
-        model_id: options.model_id.clone(),
-        runtime: AudioRuntime::Onnx,
-        segments: stable_speaker_predictions_from_diarization(result.segments)?,
-        speaker_embeddings: None,
-        diagnostics: Vec::new(),
-    })
-}
-
-#[cfg(all(feature = "diarization", not(feature = "onnx-diarization")))]
-fn diarize_with_speaker_library_and_onnx_embeddings(
-    _audio: LoadedAudio,
-    _transcript: &media_core::TranscriptionContract,
-    _options: &DiarizationOptions,
-    _library: SpeakerLibrary,
-) -> media_core::Result<SpeakerDiarizationResponse> {
-    let mut provider = NativeSpeakerDiarizationProvider;
-    provider.diarize(_audio, _transcript, _options)
-}
-
-/// Embeddings of different models cannot be compared, so such a library cannot
-/// name any speaker of this run.
-#[cfg(feature = "diarization")]
-fn library_uses_other_model(
-    library: &SpeakerLibrary,
-    embedder: &impl SpeakerEmbeddingExtractor,
-) -> bool {
-    library
-        .embedding_model()
-        .is_some_and(|model| *model != embedder.model_info())
-}
-
-#[cfg(feature = "diarization")]
-fn diarize_without_incompatible_library(
-    audio: LoadedAudio,
-    transcript: &media_core::TranscriptionContract,
-    options: &DiarizationOptions,
-) -> media_core::Result<SpeakerDiarizationResponse> {
-    let mut response = NativeSpeakerDiarizationProvider.diarize(audio, transcript, options)?;
-    response
-        .diagnostics
-        .push("speakerLibraryIdentification=skipped-embedding-model-mismatch".to_string());
-    Ok(response)
+    Ok((
+        SpeakerDiarizationResponse {
+            accepted: true,
+            operation: "audio.speakers.diarize".to_string(),
+            model_id: options.model_id.clone(),
+            runtime: kind.runtime(),
+            segments: stable_speaker_predictions_from_diarization(result.segments)?,
+            speaker_embeddings: None,
+            diagnostics: Vec::new(),
+        },
+        embedder,
+    ))
 }
 
 #[cfg(feature = "diarization")]
@@ -718,6 +802,7 @@ mod tests {
                 use_draft_profiles: true,
                 library,
             }),
+            embeds_anonymous_speakers: false,
         };
 
         let response = provider.diarize(
@@ -752,6 +837,7 @@ mod tests {
             speaker_library: RuntimeSpeakerLibraryStatus::Missing(PathBuf::from(
                 "/missing/library.json",
             )),
+            embeds_anonymous_speakers: false,
         };
 
         let response = provider.diarize(
@@ -793,11 +879,11 @@ mod tests {
         };
         let path = PathBuf::from("library.json");
         let diarize = |speaker_library| {
-            ConfiguredNativeDiarizationProvider { speaker_library }.diarize(
-                audio.clone(),
-                &transcript,
-                &options,
-            )
+            ConfiguredNativeDiarizationProvider {
+                speaker_library,
+                embeds_anonymous_speakers: false,
+            }
+            .diarize(audio.clone(), &transcript, &options)
         };
         Ok([
             diarize(RuntimeSpeakerLibraryStatus::Loaded(RuntimeSpeakerLibrary {
@@ -852,6 +938,13 @@ mod tests {
         assert!(with_library.diagnostics.contains(
             &"speakerLibraryIdentification=skipped-embedding-model-mismatch".to_string()
         ));
+        let message = with_library
+            .diagnostics
+            .iter()
+            .find_map(|line| line.strip_prefix("speakerLibraryEmbeddingModelMismatch="))
+            .expect("a message that names both models");
+        assert!(message.contains("`pyannote/speaker-diarization-community-1@community-1`"));
+        assert!(message.contains("`spectral-speaker-baseline@1`"));
         Ok(())
     }
 
@@ -925,6 +1018,158 @@ mod tests {
             }
             other => panic!("expected external provider, got {other:?}"),
         }
+    }
+
+    /// The issue's scenario, with a stand-in for the ONNX model: drafts of
+    /// the first recording must name the same voices in the second.
+    #[cfg(feature = "diarization")]
+    #[test]
+    fn a_speaker_of_one_recording_is_recognized_in_the_next(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+
+        let first = diarize_and_save_drafts(
+            temp.path(),
+            two_speaker_loaded_audio(),
+            vec![("hello", 0.20, 0.50), ("world", 1.00, 1.40)],
+        )?;
+
+        assert_eq!(speakers(&first), ["speaker_0", "speaker_1"]);
+        assert!(first
+            .diagnostics
+            .contains(&"speakerLibraryDraftProfilesSaved=2".to_string()));
+
+        // The same two voices, the other way round.
+        let mut next = two_speaker_loaded_audio();
+        next.samples.fill(0.0);
+        sine_into(&mut next.samples[3_200..9_600], 16_000, 0.20, 1_200.0);
+        sine_into(&mut next.samples[16_000..20_800], 16_000, 1.00, 220.0);
+        let second = diarize_and_save_drafts(
+            temp.path(),
+            next,
+            vec![("yes", 0.20, 0.60), ("indeed", 1.00, 1.30)],
+        )?;
+
+        let speakers = speakers(&second);
+        assert!(speakers[0].starts_with("draft-speaker-1-"), "{speakers:?}");
+        assert!(speakers[1].starts_with("draft-speaker-0-"), "{speakers:?}");
+        assert!(second
+            .diagnostics
+            .contains(&"speakerLibraryDraftProfilesSaved=0".to_string()));
+        Ok(())
+    }
+
+    #[cfg(feature = "diarization")]
+    fn speakers(
+        response: &audio_analysis_transcription::TranscriptionPipelineResponse,
+    ) -> Vec<&str> {
+        response
+            .diarization
+            .iter()
+            .flat_map(|diarization| &diarization.segments)
+            .map(|segment| segment.speaker.as_str())
+            .collect()
+    }
+
+    /// The diarization and draft steps of one run whose speaker embedding
+    /// model is the stand-in for an ONNX model.
+    #[cfg(feature = "diarization")]
+    fn diarize_and_save_drafts(
+        speaker_directory: &std::path::Path,
+        audio: LoadedAudio,
+        words: Vec<(&str, f64, f64)>,
+    ) -> std::result::Result<
+        audio_analysis_transcription::TranscriptionPipelineResponse,
+        Box<dyn std::error::Error>,
+    > {
+        let config = NativeWhisperxConfig {
+            input: InputSource::Path {
+                path: PathBuf::from("recording.wav"),
+            },
+            asr: AsrConfig::default(),
+            translation: TranslationConfig::default(),
+            vad: VadConfig::default(),
+            alignment: AlignmentConfig::default(),
+            diarization: DiarizationConfig {
+                enabled: true,
+                model_id: "native-spectral-speaker-baseline".to_string(),
+                speaker_directory: SpeakerDirectorySelection {
+                    explicit_path: Some(speaker_directory.to_path_buf()),
+                    ..SpeakerDirectorySelection::default()
+                },
+                ..DiarizationConfig::default()
+            },
+            output: OutputConfig::default(),
+        };
+        let transcript = timed_transcript(words)?;
+        let provider = native_diarization_provider(&config)?;
+        let diarization = provider.diarize_with_embedder(
+            crate::speaker::StandInOnnxEmbedder::new(),
+            WindowEmbeddings::SpectralBaseline,
+            audio,
+            &transcript,
+            &crate::config_mapping::map_diarization(&config.diarization),
+            &mut NoopTranscriptionPipelineObserver,
+        )?;
+        let mut response = audio_analysis_transcription::TranscriptionPipelineResponse {
+            accepted: true,
+            operation: "transcribe".to_string(),
+            provider: "native".to_string(),
+            model_id: "fixture".to_string(),
+            transcript,
+            vad_segments: Vec::new(),
+            alignment: None,
+            diarization: Some(diarization),
+            artifacts: Vec::new(),
+            diagnostics: Vec::new(),
+        };
+        crate::save_draft_speakers_from_response(&mut response, &config)?;
+        Ok(response)
+    }
+
+    /// The pipeline hands the provider the audio of the selected track, so
+    /// this is the audio a draft is learned from.
+    #[cfg(feature = "diarization")]
+    #[test]
+    fn anonymous_speakers_are_embedded_from_the_diarized_audio(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let audio = two_speaker_loaded_audio();
+        let transcript = timed_transcript(vec![("hello", 0.20, 0.50), ("world", 1.00, 1.40)])?;
+        let mut provider = ConfiguredNativeDiarizationProvider {
+            speaker_library: RuntimeSpeakerLibraryStatus::Missing(PathBuf::from("library.json")),
+            embeds_anonymous_speakers: true,
+        };
+
+        let response = provider.diarize(
+            audio.clone(),
+            &transcript,
+            &DiarizationOptions {
+                enabled: true,
+                speaker: SpeakerDiarizationOptions {
+                    model_id: "native-spectral-speaker-baseline".to_string(),
+                    ..SpeakerDiarizationOptions::default()
+                },
+            },
+        )?;
+
+        let mut embedder = SpectralSpeakerEmbedder::default();
+        let mut embed = |samples: &[f32]| {
+            embedder.embed_speaker(&SpeakerAudio::mono(samples, audio.sample_rate)?)
+        };
+        assert_eq!(
+            response.speaker_embeddings,
+            Some(BTreeMap::from([
+                (
+                    "speaker_0".to_string(),
+                    embed(&audio.samples[3_200..8_000])?
+                ),
+                (
+                    "speaker_1".to_string(),
+                    embed(&audio.samples[16_000..22_400])?
+                ),
+            ]))
+        );
+        Ok(())
     }
 
     #[cfg(feature = "diarization")]
