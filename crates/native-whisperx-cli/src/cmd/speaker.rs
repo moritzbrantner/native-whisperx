@@ -28,7 +28,7 @@ pub(crate) struct SpeakersArgs {
 enum SpeakersCommand {
     Path(SpeakersPathArgs),
     List(SpeakersListArgs),
-    Correct(SpeakersCorrectArgs),
+    Correct(Box<SpeakersCorrectArgs>),
     Validate(SpeakersValidateArgs),
     RebuildTrace(SpeakersRebuildTraceArgs),
     Open(SpeakersOpenArgs),
@@ -145,7 +145,7 @@ pub(crate) fn speakers_command(args: SpeakersArgs) -> anyhow::Result<()> {
     match args.command {
         SpeakersCommand::Path(args) => speakers_path_command(args),
         SpeakersCommand::List(args) => speakers_list_command(args),
-        SpeakersCommand::Correct(args) => speakers_correct_command(args),
+        SpeakersCommand::Correct(args) => speakers_correct_command(*args),
         SpeakersCommand::Validate(args) => speakers_validate_command(args),
         SpeakersCommand::RebuildTrace(args) => speakers_rebuild_trace_command(args),
         SpeakersCommand::Open(args) => speakers_open_command(args),
