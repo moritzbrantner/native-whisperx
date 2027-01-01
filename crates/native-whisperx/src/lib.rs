@@ -66,7 +66,7 @@ pub use parity::{
 };
 pub use timed_text::transcription_to_timed_text;
 pub use workflow::{
-    run, run_live_asr_window, run_live_asr_window_with_observer, run_many, run_many_selected_media,
+    run, run_live_asr_window_with_observer, run_many, run_many_selected_media,
     run_many_selected_media_with_control, run_many_selected_media_with_observer,
     run_many_with_control, run_many_with_observer, run_selected_media,
     run_selected_media_with_control, run_selected_media_with_observer, run_with_control,

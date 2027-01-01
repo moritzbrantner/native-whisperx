@@ -5,7 +5,8 @@ mod native_support;
 mod whisperx_oracle;
 
 pub(crate) use native_decode::{
-    build_native_request_config_for_workflow, build_native_runtime_controls,
+    build_native_request_config_for_live_window, build_native_request_config_for_workflow,
+    build_native_runtime_controls,
 };
 pub use native_support::whisper_q8_required_bundle_files;
 pub(crate) use native_support::{validate_pre_resolution_support, validate_request_config};
