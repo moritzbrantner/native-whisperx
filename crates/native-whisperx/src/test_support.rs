@@ -223,6 +223,7 @@ pub(crate) fn sine_into(samples: &mut [f32], sample_rate: u32, start_seconds: f3
 pub(crate) fn timed_transcript(
     words: Vec<(&str, f64, f64)>,
 ) -> std::result::Result<TranscriptionContract, Box<dyn std::error::Error>> {
+    let end_seconds = words.iter().map(|(_, _, end)| *end).fold(2.0, f64::max);
     let mut segment = media_core::TranscriptSegmentContract::new(
         0,
         words
@@ -231,7 +232,7 @@ pub(crate) fn timed_transcript(
             .collect::<Vec<_>>()
             .join(" "),
     )
-    .with_time_range(Some(0.0), Some(2.0))?;
+    .with_time_range(Some(0.0), Some(end_seconds))?;
     for (text, start_seconds, end_seconds) in words {
         segment.push_word(
             media_core::TranscriptWordContract::new(text)

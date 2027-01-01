@@ -876,6 +876,25 @@ saves no drafts; the report's `speakerLibraryEmbeddingModelMismatch` diagnostic
 names both models. Use the library's model, or give the other model its own
 library with `--speaker-directory`.
 
+A speaker of the recording is compared with the library as a whole: one
+embedding of up to 30 seconds of its speech against every profile. So a known
+voice is named in all its turns or in none, and a voice the library does not
+know gets one Draft Speaker Profile, however many turns it has. The speaker
+gets the name of the most similar profile if their cosine similarity is at
+least 0.70 for an ONNX model and 0.82 for the spectral baseline. The report's
+`speakerLibraryIdentifiedClusters` diagnostic counts the speakers that were
+named.
+
+The 0.70 comes from `voxceleb_resnet34_LM.onnx` (WeSpeaker) on ten-minute
+excerpts of eight AMI meetings and two-minute pieces of three of them. On the
+ten-minute excerpts the same person in two meetings scored 0.75 to 0.94 in 20
+of 22 cases. Two different people scored at most 0.65, and at most 0.46 when
+each of the two speakers held one person's speech only. A wrong name is worse
+than an anonymous speaker, so the score sits above every score of two
+different people. A speaker with only a few seconds of speech often stays
+below it and anonymous. Another model may need another score; it is not
+configurable.
+
 `speakers correct` enrolls with the same model. Pass it the flags the
 transcription had; without them it enrolls with the spectral baseline:
 

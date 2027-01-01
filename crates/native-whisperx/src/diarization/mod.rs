@@ -217,11 +217,11 @@ impl TranscriptDiarizationProvider for ConfiguredNativeDiarizationProvider {
 
 #[cfg(feature = "diarization")]
 impl ConfiguredNativeDiarizationProvider {
-    /// Diarizes by clustering embeddings of `embedder` and names the speakers
-    /// that the Speaker Library knows. For every other speaker the response
-    /// holds an embedding from `embedder` when the run saves drafts, so that
-    /// a draft is of the model that diarized and the next run can recognize
-    /// it.
+    /// Diarizes by clustering embeddings of `embedder`, then names the
+    /// speakers that the Speaker Library knows. For every other speaker the
+    /// response holds an embedding from `embedder` when the run saves drafts,
+    /// so that a draft is of the model that diarized and the next run can
+    /// recognize it.
     fn diarize_with_embedder<E: SpeakerEmbeddingExtractor>(
         &self,
         mut embedder: E,
@@ -231,30 +231,29 @@ impl ConfiguredNativeDiarizationProvider {
         options: &DiarizationOptions,
         observer: &mut dyn TranscriptionPipelineObserver,
     ) -> media_core::Result<SpeakerDiarizationResponse> {
-        let library = self.speaker_library.library();
+        let library = self
+            .speaker_library
+            .library()
+            .filter(|library| !library.is_empty());
         let model = embedder.model_info();
         let other_model = library
             .as_ref()
             .and_then(SpeakerLibrary::embedding_model)
             .filter(|library_model| **library_model != model)
             .cloned();
-        let (mut response, audio) = match library.filter(|_| other_model.is_none()) {
-            Some(library) => {
-                validate_loaded_audio_for_diarization(&audio)?;
-                let (response, used) = diarize_with_speaker_library(
-                    embedder, kind, &audio, transcript, options, library,
-                )?;
-                embedder = used;
-                (response, self.embeds_anonymous_speakers.then_some(audio))
-            }
-            None => {
-                // The upstream provider takes the audio and builds its own
-                // embedder of the same model.
-                let kept = self.embeds_anonymous_speakers.then(|| audio.clone());
-                let response = NativeSpeakerDiarizationProvider
-                    .diarize_with_observer(audio, transcript, options, observer)?;
-                (response, kept)
-            }
+        let library = library.filter(|_| other_model.is_none());
+        let (mut response, audio) = if library.is_some() {
+            validate_loaded_audio_for_diarization(&audio)?;
+            let (response, used) = diarize_windows(embedder, kind, &audio, transcript, options)?;
+            embedder = used;
+            (response, Some(audio))
+        } else {
+            // The upstream provider takes the audio and builds its own
+            // embedder of the same model.
+            let kept = self.embeds_anonymous_speakers.then(|| audio.clone());
+            let response = NativeSpeakerDiarizationProvider
+                .diarize_with_observer(audio, transcript, options, observer)?;
+            (response, kept)
         };
         if let Some(library_model) = other_model {
             response
@@ -262,7 +261,14 @@ impl ConfiguredNativeDiarizationProvider {
                 .extend(other_model_diagnostics(&library_model, &model));
         }
         if let Some(audio) = audio {
-            embed_anonymous_speakers(&mut embedder, &audio, &mut response);
+            embed_speakers(&mut embedder, &audio, &mut response);
+        }
+        if let Some(library) = library {
+            let named = name_known_speakers(&mut response, &library, kind.min_match_score())?;
+            number_anonymous_speakers(&mut response);
+            response
+                .diagnostics
+                .push(format!("speakerLibraryIdentifiedClusters={named}"));
         }
         Ok(response)
     }
@@ -284,25 +290,25 @@ fn other_model_diagnostics(
     ]
 }
 
-/// Adds one embedding per speaker the Speaker Library did not name, from the
-/// audio of that speaker's segments. A speaker whose audio cannot be embedded
-/// stays without one: the transcript does not depend on a draft.
+/// Adds one embedding per speaker, from the audio of that speaker's
+/// segments. The Speaker Library is asked about it, and a draft is learned
+/// from it. A speaker whose audio cannot be embedded stays without one and
+/// anonymous: the transcript does not depend on its name.
 #[cfg(feature = "diarization")]
-fn embed_anonymous_speakers(
+fn embed_speakers(
     embedder: &mut impl SpeakerEmbeddingExtractor,
     audio: &LoadedAudio,
     response: &mut SpeakerDiarizationResponse,
 ) {
     let mut ranges = BTreeMap::<String, Vec<crate::SpeakerCorrectionRange>>::new();
     for segment in &response.segments {
-        if crate::speaker::is_transient_speaker_label(&segment.speaker) {
-            ranges.entry(segment.speaker.clone()).or_default().push(
-                crate::SpeakerCorrectionRange {
-                    start_seconds: f64::from(segment.start_seconds),
-                    end_seconds: f64::from(segment.end_seconds),
-                },
-            );
-        }
+        ranges
+            .entry(segment.speaker.clone())
+            .or_default()
+            .push(crate::SpeakerCorrectionRange {
+                start_seconds: f64::from(segment.start_seconds),
+                end_seconds: f64::from(segment.end_seconds),
+            });
     }
     let mut embeddings = BTreeMap::new();
     for (speaker, ranges) in ranges {
@@ -311,9 +317,9 @@ fn embed_anonymous_speakers(
                 embeddings.insert(speaker, enrollment.embedding);
             }
             Ok(None) => {}
-            Err(error) => response.diagnostics.push(format!(
-                "speakerLibraryDraftEmbeddingFailed={speaker}: {error}"
-            )),
+            Err(error) => response
+                .diagnostics
+                .push(format!("speakerEmbeddingFailed={speaker}: {error}")),
         }
     }
     response.speaker_embeddings = Some(embeddings);
@@ -353,64 +359,104 @@ fn identify_pyannote_speakers(
         return Ok(());
     }
 
+    let named = name_known_speakers(
+        response,
+        library,
+        SpeakerIdentificationOptions::default().min_score,
+    )?;
+    response
+        .diagnostics
+        .push("speakerLibraryIdentification=pyannote-embeddings".to_string());
+    response
+        .diagnostics
+        .push(format!("speakerLibraryIdentifiedClusters={named}"));
+    Ok(())
+}
+
+/// Gives every speaker of the response that `library` knows the name it has
+/// there, and returns how many speakers that were. A speaker is known when
+/// its embedding, one for all its segments, is at least `min_score` like a
+/// profile of the library. So a speaker is named in all its turns or in
+/// none.
+#[cfg(feature = "diarization")]
+fn name_known_speakers(
+    response: &mut SpeakerDiarizationResponse,
+    library: &SpeakerLibrary,
+    min_score: f32,
+) -> media_core::Result<usize> {
+    let Some(embeddings) = response.speaker_embeddings.take() else {
+        return Ok(0);
+    };
     let identification_options = SpeakerIdentificationOptions {
+        min_score,
         min_margin: None,
         ..SpeakerIdentificationOptions::default()
     };
-    let mut assignments = BTreeMap::<String, (String, f32)>::new();
-    for (speaker, embedding) in embeddings {
+    let mut names = BTreeMap::<&str, (String, f32)>::new();
+    for (speaker, embedding) in &embeddings {
         let result = library.identify(embedding, &identification_options)?;
         if let Some(best) = result.best_match {
-            assignments.insert(
-                speaker.clone(),
-                (best.speaker_id.as_str().to_string(), best.score),
-            );
+            names.insert(speaker, (best.speaker_id.as_str().to_string(), best.score));
         }
     }
 
     for segment in &mut response.segments {
-        if let Some((speaker_id, _)) = assignments.get(&segment.speaker) {
-            segment.speaker = speaker_id.clone();
+        if let Some((name, _)) = names.get(segment.speaker.as_str()) {
+            segment.speaker.clone_from(name);
         }
     }
 
-    // Keep returned embedding keys aligned with the emitted speaker labels. If two
-    // pyannote clusters resolve to the same persistent identity, retain the embedding
-    // with the stronger accepted identity score as the representative signature.
-    if let Some(original_embeddings) = response.speaker_embeddings.take() {
-        let mut remapped = BTreeMap::<String, (f32, SpeakerEmbedding)>::new();
-        for (speaker, embedding) in original_embeddings {
-            let (target, score) = assignments
-                .get(&speaker)
-                .cloned()
-                .unwrap_or((speaker, f32::NEG_INFINITY));
-            match remapped.get_mut(&target) {
-                Some((existing_score, existing_embedding)) if score > *existing_score => {
-                    *existing_score = score;
-                    *existing_embedding = embedding;
-                }
-                Some(_) => {}
-                None => {
-                    remapped.insert(target, (score, embedding));
-                }
+    // Keep the embeddings under the labels the segments now have. When two
+    // speakers of the recording got the same name, the embedding that is
+    // more like the library's stays.
+    let named = names.len();
+    let mut renamed = BTreeMap::<String, (f32, SpeakerEmbedding)>::new();
+    for (speaker, embedding) in &embeddings {
+        let (label, score) = names
+            .get(speaker.as_str())
+            .cloned()
+            .unwrap_or_else(|| (speaker.clone(), f32::NEG_INFINITY));
+        match renamed.get_mut(&label) {
+            Some((kept_score, kept)) if score > *kept_score => {
+                *kept_score = score;
+                kept.clone_from(embedding);
+            }
+            Some(_) => {}
+            None => {
+                renamed.insert(label, (score, embedding.clone()));
             }
         }
+    }
+    response.speaker_embeddings = Some(
+        renamed
+            .into_iter()
+            .map(|(label, (_, embedding))| (label, embedding))
+            .collect(),
+    );
+    Ok(named)
+}
+
+/// Numbers the speakers that stayed anonymous from `speaker_0` in the order
+/// they are first heard, as if the named speakers had never had a number.
+#[cfg(feature = "diarization")]
+fn number_anonymous_speakers(response: &mut SpeakerDiarizationResponse) {
+    let mut numbered = BTreeMap::<String, String>::new();
+    for segment in &mut response.segments {
+        if !crate::speaker::is_transient_speaker_label(&segment.speaker) {
+            continue;
+        }
+        let next = format!("speaker_{}", numbered.len());
+        let label = numbered.entry(segment.speaker.clone()).or_insert(next);
+        segment.speaker.clone_from(label);
+    }
+    if let Some(embeddings) = response.speaker_embeddings.take() {
         response.speaker_embeddings = Some(
-            remapped
+            embeddings
                 .into_iter()
-                .map(|(speaker, (_, embedding))| (speaker, embedding))
+                .map(|(label, embedding)| (numbered.remove(&label).unwrap_or(label), embedding))
                 .collect(),
         );
     }
-
-    response
-        .diagnostics
-        .push("speakerLibraryIdentification=pyannote-embeddings".to_string());
-    response.diagnostics.push(format!(
-        "speakerLibraryIdentifiedClusters={}",
-        assignments.len()
-    ));
-    Ok(())
 }
 
 /// The kind of model whose window embeddings are clustered. Each kind gets
@@ -442,32 +488,47 @@ impl WindowEmbeddings {
             Self::Onnx => Ok(diarizer),
         }
     }
+
+    /// The lowest cosine similarity between the embedding of a speaker of
+    /// the recording and a profile of the Speaker Library at which the
+    /// speaker gets the profile's name.
+    ///
+    /// The ONNX score comes from WeSpeaker ResNet34-LM on excerpts of eight
+    /// AMI meetings (issue #523): one person in two meetings mostly scored
+    /// 0.75 to 0.94, two people at most 0.65. A wrong name is worse than an
+    /// anonymous speaker, so the score sits above every score of two
+    /// people.
+    fn min_match_score(self) -> f32 {
+        match self {
+            Self::SpectralBaseline => 0.82,
+            Self::Onnx => 0.70,
+        }
+    }
 }
 
-/// Returns the embedder with the response, for the embeddings of the speakers
-/// that `library` did not name.
+/// Diarizes by clustering window embeddings of `embedder`, which it returns
+/// with the response for the embeddings of the speakers.
 #[cfg(feature = "diarization")]
-fn diarize_with_speaker_library<E: SpeakerEmbeddingExtractor>(
+fn diarize_windows<E: SpeakerEmbeddingExtractor>(
     embedder: E,
     kind: WindowEmbeddings,
     audio: &LoadedAudio,
     transcript: &media_core::TranscriptionContract,
     options: &DiarizationOptions,
-    library: SpeakerLibrary,
 ) -> media_core::Result<(SpeakerDiarizationResponse, E)> {
     let speaker_audio = SpeakerAudio::mono(&audio.samples, audio.sample_rate)?;
     let spans = speech_spans_from_transcript_for_diarization(transcript, audio.duration_seconds())?;
     let (result, embedder) = if spans.is_empty() {
         let vad = EnergyVoiceActivityDetector;
         let mut diarizer = kind
-            .settings(runtime_library_diarizer(embedder, vad, library))?
+            .settings(WindowedSpeakerDiarizer::new(embedder, vad))?
             .speaker_bounds(options.min_speakers, options.max_speakers)?;
         let result = SpeakerDiarizer::diarize(&mut diarizer, &speaker_audio)?;
         (result, diarizer.extractor)
     } else {
         let vad = TranscriptSpeechSpanVad { spans };
         let mut diarizer = kind
-            .settings(runtime_library_diarizer(embedder, vad, library))?
+            .settings(WindowedSpeakerDiarizer::new(embedder, vad))?
             .speaker_bounds(options.min_speakers, options.max_speakers)?;
         let result = SpeakerDiarizer::diarize(&mut diarizer, &speaker_audio)?;
         (result, diarizer.extractor)
@@ -485,21 +546,6 @@ fn diarize_with_speaker_library<E: SpeakerEmbeddingExtractor>(
         },
         embedder,
     ))
-}
-
-#[cfg(feature = "diarization")]
-fn runtime_library_diarizer<E, V>(
-    embedder: E,
-    vad: V,
-    library: SpeakerLibrary,
-) -> WindowedSpeakerDiarizer<E, V> {
-    let identification_options = SpeakerIdentificationOptions {
-        min_margin: None,
-        ..SpeakerIdentificationOptions::default()
-    };
-    let mut diarizer = WindowedSpeakerDiarizer::new(embedder, vad).library(library);
-    diarizer.identification_options = identification_options;
-    diarizer
 }
 
 #[cfg(feature = "diarization")]
@@ -1030,6 +1076,8 @@ mod tests {
 
         let first = diarize_and_save_drafts(
             temp.path(),
+            crate::speaker::StandInOnnxEmbedder::new(),
+            WindowEmbeddings::SpectralBaseline,
             two_speaker_loaded_audio(),
             vec![("hello", 0.20, 0.50), ("world", 1.00, 1.40)],
         )?;
@@ -1046,6 +1094,8 @@ mod tests {
         sine_into(&mut next.samples[16_000..20_800], 16_000, 1.00, 220.0);
         let second = diarize_and_save_drafts(
             temp.path(),
+            crate::speaker::StandInOnnxEmbedder::new(),
+            WindowEmbeddings::SpectralBaseline,
             next,
             vec![("yes", 0.20, 0.60), ("indeed", 1.00, 1.30)],
         )?;
@@ -1071,11 +1121,201 @@ mod tests {
             .collect()
     }
 
-    /// The diarization and draft steps of one run whose speaker embedding
-    /// model is the stand-in for an ONNX model.
+    const ALICE: u8 = 1;
+    const BOB: u8 = 2;
+
+    /// Stands in for an ONNX model. Its recordings hold, in place of sound,
+    /// what such a model hears in each sample: a voice, or what sets one turn
+    /// apart from the speaker's other turns. The embedding counts how often
+    /// each is heard. Two turns of one voice are therefore alike only in
+    /// part, as two short windows of a real voice are, while all turns of a
+    /// voice taken together come close to the voice.
+    #[cfg(feature = "diarization")]
+    struct HeardEmbedder;
+
+    #[cfg(feature = "diarization")]
+    impl HeardEmbedder {
+        const HEARD: u8 = 64;
+    }
+
+    #[cfg(feature = "diarization")]
+    impl SpeakerEmbeddingExtractor for HeardEmbedder {
+        fn model_info(&self) -> SpeakerEmbeddingModel {
+            SpeakerEmbeddingModel::new(
+                SpeakerEmbeddingModelFamily::Custom("onnx-speaker-embedding".to_string()),
+                "heard-stand-in",
+                "1",
+                usize::from(Self::HEARD),
+            )
+            .expect("model")
+        }
+
+        fn embed_speaker(
+            &mut self,
+            audio: &SpeakerAudio<'_>,
+        ) -> media_core::Result<SpeakerEmbedding> {
+            let mut heard = vec![0.0_f32; usize::from(Self::HEARD)];
+            for sample in audio.samples() {
+                let code = (sample * f32::from(Self::HEARD)).round() as usize;
+                if (1..heard.len()).contains(&code) {
+                    heard[code] += 1.0;
+                }
+            }
+            SpeakerEmbedding::new(heard, self.model_info(), audio.sample_rate())
+        }
+    }
+
+    /// A recording for [`HeardEmbedder`] of turns of 1.5 s, half a second
+    /// apart, with one word per turn. A turn is `(voice, turn)`: two fifths
+    /// of it sound like the voice, the rest like nothing but this turn.
+    #[cfg(feature = "diarization")]
+    fn recording_of_turns(turns: &[(u8, u8)]) -> (LoadedAudio, Vec<(&'static str, f64, f64)>) {
+        let rate = 16_000_usize;
+        let mut samples = vec![0.0_f32; turns.len() * 2 * rate];
+        let mut words = Vec::new();
+        for (index, (voice, turn)) in turns.iter().enumerate() {
+            let start = index * 2 * rate + rate / 2;
+            let end = start + rate * 3 / 2;
+            for (offset, sample) in samples[start..end].iter_mut().enumerate() {
+                let heard = if offset % 5 < 2 { voice } else { turn };
+                *sample = f32::from(*heard) / f32::from(HeardEmbedder::HEARD);
+            }
+            words.push(("turn", start as f64 / rate as f64, end as f64 / rate as f64));
+        }
+        let audio = LoadedAudio {
+            samples,
+            sample_rate: rate as u32,
+            channels: 1,
+            source: None,
+        };
+        (audio, words)
+    }
+
+    /// What sets the eight turns apart that the Speaker Library knows Alice
+    /// from.
+    const TURNS_OF_THE_LIBRARY: std::ops::Range<u8> = 10..18;
+
+    /// Saves a Speaker Library that knows `alice` from eight turns of an
+    /// earlier recording, and returns her embedding.
+    #[cfg(feature = "diarization")]
+    fn save_library_that_knows_alice(
+        speaker_directory: &std::path::Path,
+    ) -> std::result::Result<SpeakerEmbedding, Box<dyn std::error::Error>> {
+        let turns = TURNS_OF_THE_LIBRARY
+            .map(|turn| (ALICE, turn))
+            .collect::<Vec<_>>();
+        let (earlier, words) = recording_of_turns(&turns);
+        let embedding = embedding_of_turns(&earlier, &words)?;
+        let (library, _) = crate::speaker_directory::upsert_speaker_profile_embedding(
+            &SpeakerLibrary::new(),
+            "alice",
+            "Alice",
+            embedding.clone(),
+            BTreeMap::new(),
+        )?;
+        crate::speaker_directory::save_speaker_library(speaker_directory, &library)?;
+        Ok(embedding)
+    }
+
+    /// What [`HeardEmbedder`] makes of `turns` taken together.
+    #[cfg(feature = "diarization")]
+    fn embedding_of_turns(
+        audio: &LoadedAudio,
+        turns: &[(&str, f64, f64)],
+    ) -> std::result::Result<SpeakerEmbedding, Box<dyn std::error::Error>> {
+        let ranges = turns
+            .iter()
+            .map(
+                |(_, start_seconds, end_seconds)| crate::SpeakerCorrectionRange {
+                    start_seconds: *start_seconds,
+                    end_seconds: *end_seconds,
+                },
+            )
+            .collect::<Vec<_>>();
+        Ok(
+            crate::speaker::enroll_speaker(&mut HeardEmbedder, audio, &ranges)?
+                .expect("turns with audio")
+                .embedding,
+        )
+    }
+
+    /// Issue #523: each turn of a known voice is too little like the Speaker
+    /// Library's profile (0.49), and only her turns together are enough like
+    /// it (0.78). She must be named in every turn, and must not get a second
+    /// profile.
+    #[cfg(feature = "diarization")]
+    #[test]
+    fn a_known_voice_is_named_in_every_turn_and_gets_no_draft(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let alice = save_library_that_knows_alice(temp.path())?;
+        let turns = (0..8)
+            .flat_map(|turn| [(ALICE, 20 + turn), (BOB, 40 + turn)])
+            .collect::<Vec<_>>();
+        let (audio, words) = recording_of_turns(&turns);
+        let score = WindowEmbeddings::Onnx.min_match_score();
+        let turns_of_alice = words.iter().step_by(2).copied().collect::<Vec<_>>();
+        for turn in &turns_of_alice {
+            let alone = embedding_of_turns(&audio, std::slice::from_ref(turn))?;
+            assert!(alice.cosine_similarity(&alone)? < score);
+        }
+        let together = embedding_of_turns(&audio, &turns_of_alice)?;
+        assert!(alice.cosine_similarity(&together)? >= score);
+
+        let response = diarize_and_save_drafts(
+            temp.path(),
+            HeardEmbedder,
+            WindowEmbeddings::Onnx,
+            audio,
+            words,
+        )?;
+
+        assert_eq!(speakers(&response), [["alice", "speaker_0"]; 8].concat());
+        assert!(response
+            .diagnostics
+            .contains(&"speakerLibraryDraftProfilesSaved=1".to_string()));
+        Ok(())
+    }
+
+    /// A voice the Speaker Library does not know gets one draft, however
+    /// many turns it has. Its turns were recorded like the turns the library
+    /// knows Alice from, so it is somewhat like her (0.22), as two voices in
+    /// one room are.
+    #[cfg(feature = "diarization")]
+    #[test]
+    fn an_unknown_voice_stays_anonymous_and_gets_one_draft(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let alice = save_library_that_knows_alice(temp.path())?;
+        let turns = TURNS_OF_THE_LIBRARY
+            .map(|turn| (BOB, turn))
+            .collect::<Vec<_>>();
+        let (audio, words) = recording_of_turns(&turns);
+        let likeness = alice.cosine_similarity(&embedding_of_turns(&audio, &words)?)?;
+        assert!(0.2 < likeness && likeness < WindowEmbeddings::Onnx.min_match_score());
+
+        let response = diarize_and_save_drafts(
+            temp.path(),
+            HeardEmbedder,
+            WindowEmbeddings::Onnx,
+            audio,
+            words,
+        )?;
+
+        assert_eq!(speakers(&response), ["speaker_0"; 8]);
+        assert!(response
+            .diagnostics
+            .contains(&"speakerLibraryDraftProfilesSaved=1".to_string()));
+        Ok(())
+    }
+
+    /// The diarization and draft steps of one run that embeds speakers with
+    /// `embedder`.
     #[cfg(feature = "diarization")]
     fn diarize_and_save_drafts(
         speaker_directory: &std::path::Path,
+        embedder: impl SpeakerEmbeddingExtractor,
+        kind: WindowEmbeddings,
         audio: LoadedAudio,
         words: Vec<(&str, f64, f64)>,
     ) -> std::result::Result<
@@ -1104,8 +1344,8 @@ mod tests {
         let transcript = timed_transcript(words)?;
         let provider = native_diarization_provider(&config)?;
         let diarization = provider.diarize_with_embedder(
-            crate::speaker::StandInOnnxEmbedder::new(),
-            WindowEmbeddings::SpectralBaseline,
+            embedder,
+            kind,
             audio,
             &transcript,
             &crate::config_mapping::map_diarization(&config.diarization),
