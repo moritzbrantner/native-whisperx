@@ -37,8 +37,11 @@ The coordinated release for [#438](https://github.com/moritzbrantner/native-whis
 published the audio-analysis 0.2.0 crates (core, io, recognition, speakers,
 transcription) from audio-analysis `e1c27a6` and the foundation crates they pin
 (runtime-core 0.2.2, runtime-onnx 0.1.2 on `ort` 2.0.0-rc.15, model-runtime
-0.2.0, ...) from foundation `60b4392`. Those are also the revisions in
-`.coding-tooling.source-deps.json`.
+0.2.0, ...) from foundation `60b4392`. `.coding-tooling.source-deps.json` pins
+that foundation revision and a later audio-analysis revision, `8db0bed`. It
+carries the Whisper timestamp fix of
+[audio-analysis #316](https://github.com/moritzbrantner/audio-analysis/pull/316),
+which a registry-mode build gets with the next coordinated release.
 
 When Native WhisperX starts using unreleased upstream APIs again, registry mode
 breaks until the next coordinated release. Source mode keeps working.

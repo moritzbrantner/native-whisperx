@@ -192,6 +192,20 @@ class Q8CpuEvidenceTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     evidence.sanitize_report(raw)
 
+    def test_sanitizer_accepts_every_fallback_the_decoder_reports(self):
+        evidence = load_evidence_module()
+        for reason in (
+            "missingTimestampMetadata",
+            "timestampDecodeBelowThresholds",
+            "unstableTimestampSegments",
+        ):
+            with self.subTest(reason=reason):
+                raw = valid_raw_report()
+                raw["clips"][0]["modes"]["q8"]["measured"][0][
+                    "timestampFallback"
+                ] = {"used": True, "reasons": [reason]}
+                evidence.sanitize_report(raw)
+
     def test_summary_records_transcript_equality_without_transcript_content(self):
         evidence = load_evidence_module()
         raw = valid_raw_report()

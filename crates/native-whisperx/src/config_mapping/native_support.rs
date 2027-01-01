@@ -2,6 +2,7 @@
 
 use audio_analysis_transcription::CandleWhisperComputeType;
 
+use super::english_only_whisper_model;
 use super::native_decode::{build_native_request_config, map_native_compute_type};
 use crate::config::{
     ensure_whisperx_compat_enabled, is_pyannote_diarization_model, AsrConfig, AsrProvider,
@@ -68,10 +69,32 @@ fn validate_native_support(config: &NativeWhisperxConfig) -> Result<(), NativeWh
     if config.translation.enabled {
         validate_translation_support(config)?;
     }
+    validate_english_only_model_language(&config.asr)?;
     validate_native_vad_support(config)?;
     validate_native_diarization_support(&config.diarization)?;
     validate_native_decode_support(&config.asr)?;
     Ok(())
+}
+
+/// An English-only Whisper model has no language tokens, and the decoder
+/// refuses any other language once the model is loaded. A model named by a
+/// registry alias is known before that, so the request fails before audio is
+/// read. A model bundle says what it is only when it is loaded.
+fn validate_english_only_model_language(asr: &AsrConfig) -> Result<(), NativeWhisperxError> {
+    let Some(language) = asr.language.as_deref() else {
+        return Ok(());
+    };
+    if asr.whisper_bundle.is_some()
+        || !english_only_whisper_model(&asr.model_id)
+        || language.trim().eq_ignore_ascii_case("en")
+    {
+        return Ok(());
+    }
+    Err(NativeWhisperxError::InvalidConfig(format!(
+        "native --model {model} transcribes English only and cannot take --language {language}; leave --language out or use the multilingual --model {multilingual}",
+        model = asr.model_id,
+        multilingual = asr.model_id.trim_end_matches(".en"),
+    )))
 }
 
 fn validate_native_q8_support(config: &NativeWhisperxConfig) -> Result<(), NativeWhisperxError> {
@@ -728,5 +751,59 @@ mod tests {
             })
             .expect_err("hotwords and fp16 remain intentionally unsupported");
         }
+    }
+
+    fn request_with(model_id: &str, language: Option<&str>) -> NativeWhisperxConfig {
+        NativeWhisperxConfig {
+            input: InputSource::Path {
+                path: PathBuf::from("sample.wav"),
+            },
+            asr: AsrConfig {
+                model_id: model_id.to_string(),
+                language: language.map(str::to_string),
+                ..AsrConfig::default()
+            },
+            translation: TranslationConfig::default(),
+            vad: VadConfig::default(),
+            alignment: AlignmentConfig::default(),
+            diarization: DiarizationConfig::default(),
+            output: OutputConfig::default(),
+        }
+    }
+
+    #[test]
+    fn an_english_only_model_rejects_another_language_before_audio_is_read() {
+        for model_id in ["tiny.en", "openai/whisper-small.en"] {
+            let error = build_transcription_request(&request_with(model_id, Some("de")))
+                .expect_err("an English-only model takes no other language");
+
+            assert!(matches!(error, NativeWhisperxError::InvalidConfig(_)));
+            let message = error.to_string();
+            for expected in [model_id, "--language de", model_id.trim_end_matches(".en")] {
+                assert!(
+                    message.contains(expected),
+                    "error should mention `{expected}`: {message}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_english_only_model_takes_english_or_no_language() {
+        for language in [None, Some("en"), Some(" EN ")] {
+            build_transcription_request(&request_with("tiny.en", language))
+                .expect("English is the language of an English-only model");
+        }
+        build_transcription_request(&request_with("tiny", Some("de")))
+            .expect("a multilingual model takes any language");
+    }
+
+    #[test]
+    fn a_model_bundle_is_not_judged_by_the_model_name() {
+        let mut config = request_with("tiny.en", Some("de"));
+        config.asr.whisper_bundle = Some(PathBuf::from("models/whisper"));
+
+        validate_english_only_model_language(&config.asr)
+            .expect("a bundle says what it is when it is loaded");
     }
 }

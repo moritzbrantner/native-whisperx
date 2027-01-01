@@ -219,10 +219,11 @@ pub(crate) fn build_native_request_config_for_workflow(
 
 /// Request config for one Near-Live Window: plain text, decoded once.
 ///
-/// The live workflow places words by their share of a segment and never reads
-/// Whisper timestamp tokens. The finite workflow's timing mode asks for them
-/// first and decodes the window again as plain text when they are unusable,
-/// which encodes and decodes every window twice (#529).
+/// The live workflow places words by their share of a segment, and a plain
+/// text window is one segment over the speech the VAD found. The finite
+/// workflow's timing mode asks for Whisper timestamp tokens first. Measured for
+/// #529, that costs a live window a resumed tail or a second decode now and
+/// then, and the merged transcript is no better for the segment times.
 pub(crate) fn build_native_request_config_for_live_window(
     config: &NativeWhisperxConfig,
 ) -> Result<CandleWhisperTranscriptionRequestConfig, NativeWhisperxError> {

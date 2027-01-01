@@ -9,7 +9,7 @@ use native_whisperx::{
 
 use crate::SpeakerDirectoryArgs;
 
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 pub(crate) struct LiveTranscribeArgs {
     pub(crate) source: String,
     #[arg(long, default_value_t = AsrConfig::default().model_id)]

@@ -122,6 +122,7 @@ fn native_asr_cache_active_row_batch_reports_ordered_row_state() {
     assert_has_diagnostic_key(diagnostics, "timestampTokensRequested");
     assert_has_diagnostic_key(diagnostics, "timestampTokensPresent");
     assert_has_diagnostic_key(diagnostics, "timestampSegmentsRejected");
+    assert_has_diagnostic_key(diagnostics, "encodedWindowCount");
 
     let segments = report
         .pointer("/transcript/segments")

@@ -71,7 +71,14 @@ struct TimeSplit {
     other_asr_seconds: f64,
     generated_tokens: usize,
     temperatures: usize,
-    /// Two when the timestamp decode was discarded and the window decoded again.
+    /// Pieces of audio the encoder saw and the decoder then decoded: the
+    /// speech chunks of the call and, with timestamp tokens, every tail the
+    /// model had left unread.
+    encoded_windows: usize,
+    /// One per encoded window, and one more for each reason a timestamp
+    /// decode was discarded and the window decoded again as plain text. The
+    /// response names a reason once, so this is a lower bound for a call with
+    /// several speech chunks.
     decode_passes: usize,
     model_loaded: bool,
     timestamp_tokens_requested: bool,
@@ -92,8 +99,21 @@ impl TimeSplit {
                 .find_map(|entry| entry.strip_prefix(key)?.strip_prefix('='))
         };
         let seconds = |key: &str| value(key).and_then(|raw| raw.parse().ok()).unwrap_or(0.0);
+        let count = |key: &str| {
+            value(key)
+                .and_then(|raw| raw.parse::<usize>().ok())
+                .unwrap_or(0)
+        };
         let encoder_seconds = seconds("phaseTiming.encoderSeconds");
         let decoder_seconds = seconds("phaseTiming.decoderSeconds");
+        // The window that only detects the language is encoded and not decoded.
+        let encoded_windows = count("encodedWindowCount")
+            .saturating_sub(usize::from(value("languageDetection").is_some()));
+        let timing_fallbacks = response
+            .diagnostics
+            .iter()
+            .filter(|entry| entry.starts_with("timingFallback="))
+            .count();
         Self {
             label,
             audio_seconds,
@@ -105,12 +125,11 @@ impl TimeSplit {
             other_asr_seconds: seconds("phaseTiming.asrSeconds")
                 - encoder_seconds
                 - decoder_seconds,
-            generated_tokens: value("generatedTokenCount")
-                .and_then(|raw| raw.parse().ok())
-                .unwrap_or(0),
+            generated_tokens: count("generatedTokenCount"),
             temperatures: value("temperatureFallbackAttempts")
                 .map_or(0, |raw| raw.split(',').count()),
-            decode_passes: 1 + usize::from(value("timingFallback").is_some()),
+            encoded_windows,
+            decode_passes: encoded_windows + timing_fallbacks,
             model_loaded: value("asrModelSession") == Some("loaded"),
             timestamp_tokens_requested: value("timestampTokensRequested") == Some("true"),
             text: response
@@ -136,7 +155,7 @@ impl TimeSplit {
 
     fn print(&self) {
         println!(
-            "{:<12} {:>6.2} {:>7.2} {:>6.2} {:>6.3} {:>7.2} {:>7.2} {:>6.2} {:>6.2} {:>6} {:>5} {:>6}  {}",
+            "{:<12} {:>6.2} {:>7.2} {:>6.2} {:>6.3} {:>7.2} {:>7.2} {:>6.2} {:>6.2} {:>6} {:>5} {:>7} {:>6}  {}",
             self.label,
             self.audio_seconds,
             self.wall_seconds,
@@ -148,6 +167,7 @@ impl TimeSplit {
             self.around_seconds(),
             self.generated_tokens,
             self.temperatures,
+            self.encoded_windows,
             self.decode_passes,
             self.text
         );
@@ -219,7 +239,7 @@ fn live_windows_load_the_model_once_and_decode_each_window_once() {
     );
     println!("load before: {}", load_average());
     println!(
-        "{:<12} {:>6} {:>7} {:>6} {:>6} {:>7} {:>7} {:>6} {:>6} {:>6} {:>5} {:>6}  text",
+        "{:<12} {:>6} {:>7} {:>6} {:>6} {:>7} {:>7} {:>6} {:>6} {:>6} {:>5} {:>7} {:>6}  text",
         "seconds",
         "audio",
         "wall",
@@ -231,6 +251,7 @@ fn live_windows_load_the_model_once_and_decode_each_window_once() {
         "around",
         "tokens",
         "temps",
+        "encoded",
         "passes"
     );
 
@@ -311,8 +332,8 @@ fn live_windows_load_the_model_once_and_decode_each_window_once() {
     for split in &windows.splits {
         assert_eq!(
             (split.decode_passes, split.timestamp_tokens_requested),
-            (1, false),
-            "window {} is decoded once, as plain text",
+            (split.encoded_windows, false),
+            "the speech of window {} is encoded and decoded once, as plain text",
             split.label
         );
     }
