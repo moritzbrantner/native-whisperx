@@ -9,6 +9,8 @@ thread_local! {
 }
 
 mod execution;
+#[cfg(all(test, feature = "native"))]
+mod live_window_timing;
 mod multi_input;
 mod native_pipeline;
 mod pipeline_observer;
@@ -20,7 +22,7 @@ use crate::config::{
     NativeWhisperxReport, NativeWorkflowSelectionReport, SelectedMediaError, SelectedMediaInput,
 };
 use crate::config_mapping::{
-    build_transcription_request,
+    build_native_request_config_for_live_window, build_transcription_request,
     build_transcription_request_from_resolved_config_with_selected_media,
     validate_pre_resolution_support, validate_request_config,
 };
@@ -67,14 +69,6 @@ pub(crate) fn mark_provider_setup() {
 #[cfg(not(all(test, feature = "media-decode")))]
 pub(crate) fn mark_provider_setup() {}
 
-pub fn run_live_asr_window(
-    config: NativeWhisperxConfig,
-) -> Result<crate::TranscriptionContract, NativeWhisperxError> {
-    validate_live_asr_window_config(&config)?;
-    let request = build_transcription_request(&config)?;
-    run_with_progress_observer(request, &config, None).map(|response| response.transcript)
-}
-
 /// Runs one bounded native ASR Near-Live Window with operational progress.
 ///
 /// Cancellation belongs to the surrounding live session so a cancellation
@@ -82,7 +76,9 @@ pub fn run_live_asr_window(
 /// the shared handle again after this function reaches its safe boundary.
 ///
 /// Pass the same `models` for every window of a live session: only the first
-/// window then loads the model.
+/// window then loads the model. The window is decoded once, as plain text
+/// without Whisper timestamp tokens: its segments span the speech the VAD
+/// found, and the live session places the words inside them.
 pub fn run_live_asr_window_with_observer(
     models: &mut TranscriptionSession,
     config: NativeWhisperxConfig,
@@ -90,8 +86,21 @@ pub fn run_live_asr_window_with_observer(
     window_index: usize,
     observer: &mut dyn crate::LiveTranscriptionProgressObserver,
 ) -> Result<crate::TranscriptionContract, NativeWhisperxError> {
-    validate_live_asr_window_config(&config)?;
-    let request = build_transcription_request(&config)?;
+    run_live_asr_window_response(models, &config, session_id, window_index, observer)
+        .map(|response| response.transcript)
+}
+
+/// [`run_live_asr_window_with_observer`] with the diagnostics of the run.
+fn run_live_asr_window_response(
+    models: &mut TranscriptionSession,
+    config: &NativeWhisperxConfig,
+    session_id: &str,
+    window_index: usize,
+    observer: &mut dyn crate::LiveTranscriptionProgressObserver,
+) -> Result<audio_analysis_transcription::TranscriptionPipelineResponse, NativeWhisperxError> {
+    validate_live_asr_window_config(config)?;
+    let request = build_transcription_request(config)?;
+    let request_config = build_native_request_config_for_live_window(config)?;
     let cancellation = CancellationHandle::new();
     let mut task_tracker = ProgressTaskTracker::default();
     let mut bridge = LiveProgressBridge {
@@ -99,18 +108,17 @@ pub fn run_live_asr_window_with_observer(
         window_index,
         observer,
     };
-    models
-        .execute(
-            request,
-            &config,
-            Some(NativeProgressContext {
-                observer: &mut bridge,
-                file_index: window_index,
-                task_tracker: &mut task_tracker,
-                cancellation: &cancellation,
-            }),
-        )
-        .map(|response| response.transcript)
+    models.execute_with_request_config(
+        request,
+        config,
+        request_config,
+        Some(NativeProgressContext {
+            observer: &mut bridge,
+            file_index: window_index,
+            task_tracker: &mut task_tracker,
+            cancellation: &cancellation,
+        }),
+    )
 }
 
 fn validate_live_asr_window_config(

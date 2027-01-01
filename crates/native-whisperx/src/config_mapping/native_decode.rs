@@ -217,6 +217,20 @@ pub(crate) fn build_native_request_config_for_workflow(
     Ok(request_config)
 }
 
+/// Request config for one Near-Live Window: plain text, decoded once.
+///
+/// The live workflow places words by their share of a segment and never reads
+/// Whisper timestamp tokens. The finite workflow's timing mode asks for them
+/// first and decodes the window again as plain text when they are unusable,
+/// which encodes and decodes every window twice (#529).
+pub(crate) fn build_native_request_config_for_live_window(
+    config: &NativeWhisperxConfig,
+) -> Result<CandleWhisperTranscriptionRequestConfig, NativeWhisperxError> {
+    let mut request_config = build_native_request_config_for_workflow(config)?;
+    request_config.window.timing_mode = CandleWhisperTimingMode::NoTimestamps;
+    Ok(request_config)
+}
+
 fn build_native_window_controls(config: &NativeWhisperxConfig) -> CandleWhisperWindowControls {
     let explicit_multilingual_no_align = !config.alignment.enabled
         && config
@@ -391,6 +405,47 @@ mod tests {
         assert!(request.decode.suppressed_token_ids.is_empty());
         assert!(!request.decode.suppress_numerals);
         assert!(!request.decode.condition_on_previous_text);
+    }
+
+    #[test]
+    fn a_live_window_asks_for_plain_text_and_otherwise_the_finite_request() {
+        // native-whisperx#529: asking for timestamp tokens made every live
+        // window run the encoder and the decoder twice.
+        for language in [None, Some("en"), Some("de")] {
+            let config = NativeWhisperxConfig {
+                input: crate::config::InputSource::Samples {
+                    samples: Vec::new(),
+                    sample_rate: 16_000,
+                    channels: 1,
+                    source: None,
+                },
+                asr: AsrConfig {
+                    language: language.map(str::to_string),
+                    ..AsrConfig::default()
+                },
+                translation: Default::default(),
+                vad: Default::default(),
+                alignment: crate::config::AlignmentConfig {
+                    enabled: false,
+                    ..Default::default()
+                },
+                diarization: Default::default(),
+                output: Default::default(),
+            };
+            let finite = build_native_request_config_for_workflow(&config)
+                .expect("finite request config should map");
+            let live = build_native_request_config_for_live_window(&config)
+                .expect("live window request config should map");
+
+            assert_eq!(
+                live.window.timing_mode,
+                CandleWhisperTimingMode::NoTimestamps,
+                "language {language:?}"
+            );
+            let mut live_with_finite_timing = live;
+            live_with_finite_timing.window.timing_mode = finite.window.timing_mode;
+            assert_eq!(live_with_finite_timing, finite, "language {language:?}");
+        }
     }
 
     #[test]

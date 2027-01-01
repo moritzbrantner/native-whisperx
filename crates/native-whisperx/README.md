@@ -266,8 +266,12 @@ returns the segments that became final, followed by one partial transcript.
   two consecutive windows agreed on it or the windows have moved past it.
 - When the feed ends, `LivePcmWindowProcessor::finish_feed` makes the rest
   final. A cancelled or failed session ends without those words.
-- Word times are estimates: the ASR times segments, and each word gets a share
-  of its segment in proportion to its length.
+- Word times are estimates. A window is decoded once, as plain text without
+  Whisper timestamp tokens, so its segments span the speech the VAD found in
+  it, and each word gets a share of its segment in proportion to its length.
+
+`bash scripts/measure-live-speed.sh` shows where the time of each window goes,
+beside the finite workflow on the same clip.
 
 ## Exhaustive Enum Migration
 

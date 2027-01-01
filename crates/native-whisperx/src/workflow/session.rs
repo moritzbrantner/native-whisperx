@@ -1,8 +1,9 @@
 //! A transcription session that keeps loaded native models across runs.
 
 use audio_analysis_transcription::{
-    RequestConfiguredCandleWhisperTranscriber, TranscriptionPipelineRequest,
-    TranscriptionPipelineResponse, TranscriptionProviderSelection, VoiceActivityDetector,
+    CandleWhisperTranscriptionRequestConfig, RequestConfiguredCandleWhisperTranscriber,
+    TranscriptionPipelineRequest, TranscriptionPipelineResponse, TranscriptionProviderSelection,
+    VoiceActivityDetector,
 };
 
 use crate::config::{
@@ -106,11 +107,27 @@ impl TranscriptionSession {
             )
     }
 
-    /// Runs a resolved native request through the session-owned providers.
+    /// Runs a resolved native request of the finite workflow through the
+    /// session-owned providers.
     pub(crate) fn execute(
         &mut self,
         request: TranscriptionPipelineRequest,
         config: &NativeWhisperxConfig,
+        progress: Option<NativeProgressContext<'_>>,
+    ) -> Result<TranscriptionPipelineResponse, NativeWhisperxError> {
+        let request_config = build_native_request_config_for_workflow(config)?;
+        self.execute_with_request_config(request, config, request_config, progress)
+    }
+
+    /// Runs a resolved native request through the session-owned providers.
+    ///
+    /// The caller says how its audio is decoded: the finite workflow and a
+    /// Near-Live Window ask the decoder for different things.
+    pub(crate) fn execute_with_request_config(
+        &mut self,
+        request: TranscriptionPipelineRequest,
+        config: &NativeWhisperxConfig,
+        request_config: CandleWhisperTranscriptionRequestConfig,
         progress: Option<NativeProgressContext<'_>>,
     ) -> Result<TranscriptionPipelineResponse, NativeWhisperxError> {
         let TranscriptionProviderSelection::CandleWhisper(options) = &request.provider else {
@@ -118,7 +135,6 @@ impl TranscriptionSession {
                 "transcription session requires the Candle Whisper native provider".to_string(),
             ));
         };
-        let request_config = build_native_request_config_for_workflow(config)?;
         match self.asr.as_mut() {
             Some(asr) if asr.options() == options => asr.set_request_config(request_config),
             _ => {
