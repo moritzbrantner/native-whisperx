@@ -121,6 +121,15 @@ fn run_live_asr_window_response(
     )
 }
 
+/// Rejects a request [`run_live_asr_window_with_observer`] could not run for any
+/// audio. A live session asks this before it opens its source, so a wrong
+/// setting fails before audio is read instead of at the first window.
+pub fn validate_live_asr_config(config: &NativeWhisperxConfig) -> Result<(), NativeWhisperxError> {
+    validate_live_asr_window_config(config)?;
+    validate_pre_resolution_support(config)?;
+    validate_request_config(config)
+}
+
 fn validate_live_asr_window_config(
     config: &NativeWhisperxConfig,
 ) -> Result<(), NativeWhisperxError> {

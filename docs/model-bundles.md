@@ -50,6 +50,9 @@ and `large-v3-turbo` to canonical `openai/whisper-*` repositories. Explicit
 Hugging Face repository IDs pass through unchanged when they identify an
 `owner/repository` pair with Candle-compatible files.
 
+The `.en` models transcribe English only. `--language` with any other language
+is rejected for them before audio is read.
+
 Cache-only example:
 
 ```bash

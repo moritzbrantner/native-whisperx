@@ -5,12 +5,12 @@ use std::io::Write;
 use std::process::Child;
 
 use native_whisperx::{
-    run_live_asr_window_with_observer, CancellationHandle, LiveAsrSegmentCandidate,
-    LivePcmIngestionSession, LivePcmWindow, LivePcmWindowProcessor, LiveSessionStarted,
-    LiveTranscriptError, LiveTranscriptEvent, LiveTranscriptionProgressObserver,
-    LiveWindowProcessingError, LiveWindowState, LiveWindowTranscriptObservation,
-    LiveWindowingConfig, LocalIngestClock, NoopLiveTranscriptionProgressObserver,
-    LIVE_PCM_SAMPLE_RATE,
+    run_live_asr_window_with_observer, validate_live_asr_config, CancellationHandle,
+    LiveAsrSegmentCandidate, LivePcmIngestionSession, LivePcmWindow, LivePcmWindowProcessor,
+    LiveSessionStarted, LiveTranscriptError, LiveTranscriptEvent,
+    LiveTranscriptionProgressObserver, LiveWindowProcessingError, LiveWindowState,
+    LiveWindowTranscriptObservation, LiveWindowingConfig, LocalIngestClock,
+    NoopLiveTranscriptionProgressObserver, LIVE_PCM_SAMPLE_RATE,
 };
 #[cfg(test)]
 use native_whisperx::{LiveSessionEndReason, LiveSessionEnded};
@@ -182,11 +182,7 @@ fn live_window_processor(
     Ok(Box::new(NativeLiveAsrWindowProcessor {
         session_id,
         state,
-        source: args.source.clone(),
-        model: args.model.clone(),
-        model_dir: args.model_dir.clone(),
-        model_cache_only: args.model_cache_only,
-        language: args.language.clone(),
+        args: args.clone(),
         models: native_whisperx::TranscriptionSession::new(),
     }))
 }
@@ -199,13 +195,11 @@ fn live_session_id() -> String {
     format!("live-{millis}-{}", std::process::id())
 }
 
-fn live_asr_config(
-    args: &NativeLiveAsrWindowProcessor,
-    window: &LivePcmWindow,
-) -> NativeWhisperxConfig {
+/// The ASR request of a live session for `samples` of its feed.
+fn live_asr_config(args: &LiveTranscribeArgs, samples: Vec<f32>) -> NativeWhisperxConfig {
     NativeWhisperxConfig {
         input: InputSource::Samples {
-            samples: window.samples.clone(),
+            samples,
             sample_rate: LIVE_PCM_SAMPLE_RATE,
             channels: 1,
             source: Some(args.source.clone()),
@@ -239,11 +233,7 @@ fn live_asr_config(
 struct NativeLiveAsrWindowProcessor {
     session_id: String,
     state: LiveWindowState,
-    source: String,
-    model: String,
-    model_dir: Option<PathBuf>,
-    model_cache_only: bool,
-    language: Option<String>,
+    args: LiveTranscribeArgs,
     models: native_whisperx::TranscriptionSession,
 }
 
@@ -253,7 +243,7 @@ impl LivePcmWindowProcessor for NativeLiveAsrWindowProcessor {
         window: LivePcmWindow,
         progress: &mut dyn LiveTranscriptionProgressObserver,
     ) -> Result<Vec<LiveTranscriptEvent>, LiveWindowProcessingError> {
-        let config = live_asr_config(self, &window);
+        let config = live_asr_config(&self.args, window.samples.clone());
         let transcript = run_live_asr_window_with_observer(
             &mut self.models,
             config,
@@ -387,6 +377,10 @@ fn validate_live_transcribe_args(args: &LiveTranscribeArgs) -> anyhow::Result<()
             anyhow::bail!("{name} must be a positive finite number");
         }
     }
+    if args.fake_live_asr_text.is_none() {
+        // A setting no window could run with fails here, before FFmpeg reads audio.
+        validate_live_asr_config(&live_asr_config(args, Vec::new()))?;
+    }
 
     Ok(())
 }
@@ -446,6 +440,26 @@ mod tests {
                 "f32le",
                 "pipe:1",
             ]
+        );
+    }
+
+    #[test]
+    fn an_english_only_model_with_another_language_fails_before_ffmpeg_starts() {
+        let mut args = live_args_with_options([], []);
+        validate_live_transcribe_args(&args).expect("the default request is valid");
+
+        args.model = "tiny.en".to_string();
+        args.language = Some("en".to_string());
+        validate_live_transcribe_args(&args).expect("English is what the model transcribes");
+
+        args.language = Some("de".to_string());
+        let message = validate_live_transcribe_args(&args)
+            .expect_err("an English-only model takes no other language")
+            .to_string();
+        assert!(
+            message.contains("--model tiny.en transcribes English only")
+                && message.contains("--language de"),
+            "{message}"
         );
     }
 

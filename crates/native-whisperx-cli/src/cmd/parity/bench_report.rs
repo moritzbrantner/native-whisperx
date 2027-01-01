@@ -214,6 +214,7 @@ pub(super) fn bench_asr_batch_diagnostics_json(diagnostics: &[String]) -> serde_
         "timestampTokensRequested": diagnostic_bool(diagnostics, "timestampTokensRequested"),
         "timestampTokensPresent": diagnostic_bool(diagnostics, "timestampTokensPresent"),
         "timestampSegmentsRejected": diagnostic_bool(diagnostics, "timestampSegmentsRejected"),
+        "encodedWindowCount": diagnostic_usize(diagnostics, "encodedWindowCount"),
         "timingFallbacks": diagnostic_values(diagnostics, "timingFallback"),
     })
 }

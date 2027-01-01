@@ -70,10 +70,10 @@ pub use workflow::{
     run_many_selected_media_with_control, run_many_selected_media_with_observer,
     run_many_with_control, run_many_with_observer, run_selected_media,
     run_selected_media_with_control, run_selected_media_with_observer, run_with_control,
-    run_with_observer, CancellationHandle, FiniteCancellation, FiniteTranscriptionOutcome,
-    MultiInputTranscriptionOutcome, NoopTranscriptionProgressObserver, TranscriptionProgressEvent,
-    TranscriptionProgressObserver, TranscriptionProgressTask, TranscriptionSession,
-    UnfinishedTranscription,
+    run_with_observer, validate_live_asr_config, CancellationHandle, FiniteCancellation,
+    FiniteTranscriptionOutcome, MultiInputTranscriptionOutcome, NoopTranscriptionProgressObserver,
+    TranscriptionProgressEvent, TranscriptionProgressObserver, TranscriptionProgressTask,
+    TranscriptionSession, UnfinishedTranscription,
 };
 
 mod diarization;

@@ -458,6 +458,7 @@ fn asr_batch_diagnostics_preserves_current_fallback_execution_without_guessing_n
         diagnostics["timestampSegmentsRejected"],
         serde_json::Value::Null
     );
+    assert_eq!(diagnostics["encodedWindowCount"], serde_json::Value::Null);
     assert_eq!(diagnostics["timingFallbacks"], serde_json::json!([]));
 }
 
@@ -475,8 +476,9 @@ fn asr_batch_diagnostics_exposes_true_batched_runtime_fields_when_reported() {
         "timestampTokensRequested=true".to_string(),
         "timestampTokensPresent=true".to_string(),
         "timestampSegmentsRejected=true".to_string(),
+        "encodedWindowCount=9".to_string(),
         "timingFallback=unstableTimestampSegments".to_string(),
-        "timingFallback=missingTimestampMetadata".to_string(),
+        "timingFallback=timestampDecodeBelowThresholds".to_string(),
     ]);
 
     assert_eq!(
@@ -493,7 +495,8 @@ fn asr_batch_diagnostics_exposes_true_batched_runtime_fields_when_reported() {
             "timestampTokensRequested": true,
             "timestampTokensPresent": true,
             "timestampSegmentsRejected": true,
-            "timingFallbacks": ["unstableTimestampSegments", "missingTimestampMetadata"],
+            "encodedWindowCount": 9,
+            "timingFallbacks": ["unstableTimestampSegments", "timestampDecodeBelowThresholds"],
         })
     );
 }
@@ -524,6 +527,7 @@ fn native_bench_runtime_json_contains_asr_batch_diagnostics_surface() {
             "timestampTokensRequested": null,
             "timestampTokensPresent": null,
             "timestampSegmentsRejected": null,
+            "encodedWindowCount": null,
             "timingFallbacks": [],
         })
     );

@@ -60,6 +60,7 @@ TIMING_FIELDS = (
 )
 KNOWN_TIMESTAMP_FALLBACKS = {
     "missingTimestampMetadata",
+    "timestampDecodeBelowThresholds",
     "unstableTimestampSegments",
 }
 THREAD_ENVIRONMENT_KEYS = (

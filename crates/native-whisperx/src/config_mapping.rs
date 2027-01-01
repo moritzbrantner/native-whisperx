@@ -602,17 +602,6 @@ mod tests {
     }
 
     #[test]
-    fn explicit_native_language_overrides_english_only_model_hint() {
-        let asr = AsrConfig {
-            model_id: "openai/whisper-tiny.en".to_string(),
-            language: Some("de".to_string()),
-            ..AsrConfig::default()
-        };
-
-        assert_eq!(native_language_hint(&asr).as_deref(), Some("de"));
-    }
-
-    #[test]
     fn maps_config_to_transcription_request() {
         let request = build_transcription_request(&NativeWhisperxConfig {
             input: InputSource::Path {
