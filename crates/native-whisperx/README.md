@@ -252,6 +252,23 @@ ends the transcript stream with `LiveSessionEndReason::Cancelled`. Existing
 `ingest_reader_with_observer` entry points remain available and use an
 uncancelled handle internally.
 
+## Live Partial and Final Text
+
+Near-Live Windows overlap, and each one cuts the speech at different points.
+`LiveWindowState` lines the words of every new window up with the words it
+already holds, on the longest run of words both have. For each window it
+returns the segments that became final, followed by one partial transcript.
+
+- A `final` event is never revised or repeated, and finals come in feed order.
+- A `partial` event holds only the words after the last final one. All finals
+  followed by the newest partial are the transcript so far.
+- A word becomes final once it is older than `finalize_lag_seconds` and either
+  two consecutive windows agreed on it or the windows have moved past it.
+- When the feed ends, `LivePcmWindowProcessor::finish_feed` makes the rest
+  final. A cancelled or failed session ends without those words.
+- Word times are estimates: the ASR times segments, and each word gets a share
+  of its segment in proportion to its length.
+
 ## Exhaustive Enum Migration
 
 Version 0.1.14 adds `LiveSessionEndReason::Cancelled`; existing exhaustive

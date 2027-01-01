@@ -57,7 +57,7 @@ pub use live::{
     LivePcmWindow, LivePcmWindowProcessor, LiveSessionEndReason, LiveSessionEnded,
     LiveSessionStarted, LiveTranscriptError, LiveTranscriptEvent, LiveTranscriptionProgressEvent,
     LiveTranscriptionProgressObserver, LiveWindowProcessingError, LiveWindowState,
-    LiveWindowTranscriptObservation, LiveWindowingConfig, LiveWindowingError,
+    LiveWindowTranscriptObservation, LiveWindowingConfig, LiveWindowingError, LocalIngestClock,
     NoopLiveTranscriptionProgressObserver, LIVE_PCM_SAMPLE_RATE,
 };
 pub use output::whisperx_json_value;

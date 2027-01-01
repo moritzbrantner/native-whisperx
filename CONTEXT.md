@@ -141,7 +141,7 @@ _Avoid_: streaming chunk, source packet, product-independent buffer implementati
 A newline-delimited JSON event emitted by Live Feed Transcription to stdout,
 such as session lifecycle, partial transcript, final transcript, or error
 events. Partial events may be revised by later windows; final events are stable
-once emitted.
+once emitted. A partial event holds only the words that are not final yet.
 _Avoid_: WhisperX JSON file, subtitle cue, native JSON aggregate
 
 **Local Ingest Clock**:

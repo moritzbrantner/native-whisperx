@@ -182,6 +182,43 @@ fn live_transcribe_runs_fake_ffmpeg_and_emits_jsonl_events() {
 
 #[cfg(unix)]
 #[test]
+fn live_transcribe_makes_pending_text_final_when_the_feed_ends() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    // One window: the feed ends before the text is older than the finalize lag.
+    let ffmpeg = fake_ffmpeg_script(temp.path(), 5.0, 0);
+
+    let output = Command::cargo_bin("native-whisperx")
+        .expect("binary should build")
+        .args([
+            "live-transcribe",
+            "fake-live-source",
+            "--ffmpeg-bin",
+            ffmpeg.to_str().expect("script path utf8"),
+            "--__fake-live-asr-text",
+            "hello world",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let events = jsonl_events(&output);
+    let event_names = events
+        .iter()
+        .map(|event| event["event"].as_str().expect("event name"))
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        event_names,
+        ["sessionStarted", "partial", "final", "sessionEnded"]
+    );
+    assert_eq!(events[1]["text"], "hello world");
+    assert_eq!(events[2]["text"], "hello world");
+    assert_eq!(events[3]["finalSegmentCount"], 1);
+}
+
+#[cfg(unix)]
+#[test]
 fn live_transcribe_emits_error_and_exits_nonzero_when_buffer_lag_exceeds_limit() {
     let temp = tempfile::tempdir().expect("tempdir");
     let ffmpeg = fake_ffmpeg_script(temp.path(), 5.25, 0);

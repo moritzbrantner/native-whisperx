@@ -9,7 +9,8 @@ use native_whisperx::{
     LivePcmIngestionSession, LivePcmWindow, LivePcmWindowProcessor, LiveSessionStarted,
     LiveTranscriptError, LiveTranscriptEvent, LiveTranscriptionProgressObserver,
     LiveWindowProcessingError, LiveWindowState, LiveWindowTranscriptObservation,
-    LiveWindowingConfig, NoopLiveTranscriptionProgressObserver, LIVE_PCM_SAMPLE_RATE,
+    LiveWindowingConfig, LocalIngestClock, NoopLiveTranscriptionProgressObserver,
+    LIVE_PCM_SAMPLE_RATE,
 };
 #[cfg(test)]
 use native_whisperx::{LiveSessionEndReason, LiveSessionEnded};
@@ -29,7 +30,7 @@ pub(crate) fn live_transcribe_command(args: LiveTranscribeArgs) -> anyhow::Resul
     }
 
     let session_id = live_session_id();
-    let ingest_started_at = SystemTime::now();
+    let clock = LocalIngestClock::starting_at(SystemTime::now());
     let mut stdout = std::io::stdout().lock();
     write_live_event(
         &mut stdout,
@@ -37,7 +38,7 @@ pub(crate) fn live_transcribe_command(args: LiveTranscribeArgs) -> anyhow::Resul
             session_id: session_id.clone(),
             sequence: 0,
             source: args.source.clone(),
-            ingest_started_at_utc: format_utc_timestamp(ingest_started_at),
+            ingest_started_at_utc: clock.utc_at(0.0),
             sample_rate: LIVE_PCM_SAMPLE_RATE,
             channels: 1,
             model_id: args.model.clone(),
@@ -47,7 +48,7 @@ pub(crate) fn live_transcribe_command(args: LiveTranscribeArgs) -> anyhow::Resul
 
     let config = live_windowing_config(&args);
     let mut session = LivePcmIngestionSession::new(session_id.clone(), config)?;
-    let mut processor = live_window_processor(&args, session_id.clone(), ingest_started_at)?;
+    let mut processor = live_window_processor(&args, session_id.clone(), clock)?;
     let mut child = match spawn_ffmpeg(&ffmpeg) {
         Ok(child) => child,
         Err(error) => {
@@ -167,13 +168,12 @@ fn live_windowing_config(args: &LiveTranscribeArgs) -> LiveWindowingConfig {
 fn live_window_processor(
     args: &LiveTranscribeArgs,
     session_id: String,
-    ingest_started_at: SystemTime,
+    clock: LocalIngestClock,
 ) -> anyhow::Result<Box<dyn LivePcmWindowProcessor>> {
+    let state = LiveWindowState::new(session_id.clone(), live_windowing_config(args), clock)?;
     if let Some(text) = &args.fake_live_asr_text {
         return Ok(Box::new(FakeLiveAsrWindowProcessor {
-            session_id,
-            ingest_started_at,
-            state: LiveWindowState::new(live_windowing_config(args))?,
+            state,
             text: text.clone(),
             language: args.language.clone(),
         }));
@@ -181,8 +181,7 @@ fn live_window_processor(
 
     Ok(Box::new(NativeLiveAsrWindowProcessor {
         session_id,
-        ingest_started_at,
-        state: LiveWindowState::new(live_windowing_config(args))?,
+        state,
         source: args.source.clone(),
         model: args.model.clone(),
         model_dir: args.model_dir.clone(),
@@ -198,37 +197,6 @@ fn live_session_id() -> String {
         .unwrap_or_default()
         .as_millis();
     format!("live-{millis}-{}", std::process::id())
-}
-
-fn format_utc_timestamp(time: SystemTime) -> String {
-    let duration = time.duration_since(UNIX_EPOCH).unwrap_or_default();
-    let total_seconds = duration.as_secs() as i64;
-    let millis = duration.subsec_millis();
-    let days = total_seconds.div_euclid(86_400);
-    let seconds_of_day = total_seconds.rem_euclid(86_400);
-    let (year, month, day) = civil_from_days(days);
-    let hour = seconds_of_day / 3_600;
-    let minute = (seconds_of_day % 3_600) / 60;
-    let second = seconds_of_day % 60;
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
-}
-
-fn civil_from_days(days_since_unix_epoch: i64) -> (i32, u32, u32) {
-    let z = days_since_unix_epoch + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = mp + if mp < 10 { 3 } else { -9 };
-    let year = y + if m <= 2 { 1 } else { 0 };
-    (year as i32, m as u32, d as u32)
-}
-
-fn system_time_at_offset(start: SystemTime, seconds: f64) -> SystemTime {
-    start + Duration::from_secs_f64(seconds.max(0.0))
 }
 
 fn live_asr_config(
@@ -270,7 +238,6 @@ fn live_asr_config(
 
 struct NativeLiveAsrWindowProcessor {
     session_id: String,
-    ingest_started_at: SystemTime,
     state: LiveWindowState,
     source: String,
     model: String,
@@ -295,34 +262,28 @@ impl LivePcmWindowProcessor for NativeLiveAsrWindowProcessor {
             progress,
         )
         .map_err(|error| LiveWindowProcessingError::new(error.to_string()))?;
-        let candidates = transcript
+        let segments = transcript
             .segments
             .iter()
-            .filter_map(|segment| candidate_from_segment(segment, &window, self.ingest_started_at))
-            .collect::<Vec<_>>();
+            .filter_map(|segment| candidate_from_segment(segment, &window))
+            .collect();
 
         Ok(self.state.observe_window(LiveWindowTranscriptObservation {
-            session_id: self.session_id.clone(),
             window_start_seconds: window.start_seconds,
             window_end_seconds: window.end_seconds,
-            window_start_at_utc: format_utc_timestamp(system_time_at_offset(
-                self.ingest_started_at,
-                window.start_seconds,
-            )),
-            window_end_at_utc: format_utc_timestamp(system_time_at_offset(
-                self.ingest_started_at,
-                window.end_seconds,
-            )),
             latest_ingested_audio_seconds: window.latest_ingested_audio_seconds,
-            segments: candidates,
+            segments,
         })?)
+    }
+
+    fn finish_feed(&mut self) -> Result<Vec<LiveTranscriptEvent>, LiveWindowProcessingError> {
+        Ok(self.state.finish_feed())
     }
 }
 
 fn candidate_from_segment(
     segment: &native_whisperx::TranscriptSegmentContract,
     window: &LivePcmWindow,
-    ingest_started_at: SystemTime,
 ) -> Option<LiveAsrSegmentCandidate> {
     let text = segment.text.trim();
     if text.is_empty() {
@@ -333,21 +294,16 @@ fn candidate_from_segment(
         .end_seconds()
         .unwrap_or(relative_start)
         .max(relative_start);
-    let start_seconds = window.start_seconds + relative_start;
-    let end_seconds = window.start_seconds + relative_end;
     Some(LiveAsrSegmentCandidate {
-        start_seconds,
-        end_seconds,
-        start_at_utc: format_utc_timestamp(system_time_at_offset(ingest_started_at, start_seconds)),
-        end_at_utc: format_utc_timestamp(system_time_at_offset(ingest_started_at, end_seconds)),
+        start_seconds: window.start_seconds + relative_start,
+        end_seconds: window.start_seconds + relative_end,
         text: text.to_string(),
         language: segment.language.clone(),
     })
 }
 
+/// Reports the same utterance near the start of the feed for every window.
 struct FakeLiveAsrWindowProcessor {
-    session_id: String,
-    ingest_started_at: SystemTime,
     state: LiveWindowState,
     text: String,
     language: Option<String>,
@@ -359,36 +315,21 @@ impl LivePcmWindowProcessor for FakeLiveAsrWindowProcessor {
         window: LivePcmWindow,
         _progress: &mut dyn LiveTranscriptionProgressObserver,
     ) -> Result<Vec<LiveTranscriptEvent>, LiveWindowProcessingError> {
-        let start_seconds = 0.4;
-        let end_seconds = 1.8;
         Ok(self.state.observe_window(LiveWindowTranscriptObservation {
-            session_id: self.session_id.clone(),
             window_start_seconds: window.start_seconds,
             window_end_seconds: window.end_seconds,
-            window_start_at_utc: format_utc_timestamp(system_time_at_offset(
-                self.ingest_started_at,
-                window.start_seconds,
-            )),
-            window_end_at_utc: format_utc_timestamp(system_time_at_offset(
-                self.ingest_started_at,
-                window.end_seconds,
-            )),
             latest_ingested_audio_seconds: window.latest_ingested_audio_seconds,
             segments: vec![LiveAsrSegmentCandidate {
-                start_seconds,
-                end_seconds,
-                start_at_utc: format_utc_timestamp(system_time_at_offset(
-                    self.ingest_started_at,
-                    start_seconds,
-                )),
-                end_at_utc: format_utc_timestamp(system_time_at_offset(
-                    self.ingest_started_at,
-                    end_seconds,
-                )),
+                start_seconds: 0.4,
+                end_seconds: 1.8,
                 text: self.text.clone(),
                 language: self.language.clone(),
             }],
         })?)
+    }
+
+    fn finish_feed(&mut self) -> Result<Vec<LiveTranscriptEvent>, LiveWindowProcessingError> {
+        Ok(self.state.finish_feed())
     }
 }
 
@@ -454,10 +395,6 @@ fn validate_live_transcribe_args(args: &LiveTranscribeArgs) -> anyhow::Result<()
 mod tests {
     use super::*;
     use std::io::{self, Read};
-
-    use native_whisperx::{
-        LiveAsrSegmentCandidate, LiveWindowState, LiveWindowTranscriptObservation,
-    };
 
     #[test]
     fn ffmpeg_plan_places_input_options_before_source_and_output_options_before_pcm_settings() {
@@ -615,26 +552,17 @@ mod tests {
     }
 
     #[test]
-    fn pcm_ingestion_eof_flushes_eligible_final_events_before_session_end() {
+    fn pcm_ingestion_emits_words_older_than_the_lag_as_final_while_the_feed_runs() {
         let mut reader = io::Cursor::new(pcm_bytes(vec![0.0; seconds_to_sample_index(7.5)]));
-        let mut processor = StableWindowProcessor {
-            state: LiveWindowState::new(LiveWindowingConfig {
-                window_seconds: 5.0,
-                hop_seconds: 2.5,
-                finalize_lag_seconds: 5.0,
-                max_buffer_lag_seconds: 30.0,
-                stability_tolerance_seconds: 0.4,
-            })
-            .expect("valid window state"),
-        };
+        let mut processor = hello_world_processor();
         let mut session = short_ingestion_session();
 
         let report = session.ingest_reader(&mut reader, &mut processor);
 
-        assert!(report
-            .events
-            .iter()
-            .any(|event| matches!(event, LiveTranscriptEvent::Final(_))));
+        assert_eq!(
+            event_names(&report.events),
+            ["partial", "final", "partial", "sessionEnded"]
+        );
         assert!(matches!(
             report.events.last(),
             Some(LiveTranscriptEvent::SessionEnded(LiveSessionEnded {
@@ -643,6 +571,61 @@ mod tests {
                 ..
             }))
         ));
+    }
+
+    #[test]
+    fn pcm_ingestion_feed_end_makes_pending_words_final_before_session_end() {
+        // One window: no word is older than the finalize lag when the feed ends.
+        let mut reader = io::Cursor::new(pcm_bytes(vec![0.0; seconds_to_sample_index(5.0)]));
+        let mut processor = hello_world_processor();
+        let mut session = short_ingestion_session();
+
+        let report = session.ingest_reader(&mut reader, &mut processor);
+
+        assert_eq!(
+            event_names(&report.events),
+            ["partial", "final", "sessionEnded"]
+        );
+        assert!(matches!(
+            &report.events[1],
+            LiveTranscriptEvent::Final(segment)
+                if segment.text == "hello world" && segment.sequence == 2
+        ));
+        assert!(matches!(
+            report.events.last(),
+            Some(LiveTranscriptEvent::SessionEnded(LiveSessionEnded {
+                reason: LiveSessionEndReason::Completed,
+                final_segment_count: 1,
+                sequence: 3,
+                ..
+            }))
+        ));
+    }
+
+    fn hello_world_processor() -> FakeLiveAsrWindowProcessor {
+        FakeLiveAsrWindowProcessor {
+            state: LiveWindowState::new(
+                "session-1",
+                LiveWindowingConfig::default(),
+                LocalIngestClock::starting_at(UNIX_EPOCH),
+            )
+            .expect("valid window state"),
+            text: "hello world".to_string(),
+            language: Some("en".to_string()),
+        }
+    }
+
+    fn event_names(events: &[LiveTranscriptEvent]) -> Vec<&'static str> {
+        events
+            .iter()
+            .map(|event| match event {
+                LiveTranscriptEvent::SessionStarted(_) => "sessionStarted",
+                LiveTranscriptEvent::Partial(_) => "partial",
+                LiveTranscriptEvent::Final(_) => "final",
+                LiveTranscriptEvent::Error(_) => "error",
+                LiveTranscriptEvent::SessionEnded(_) => "sessionEnded",
+            })
+            .collect()
     }
 
     #[test]
@@ -782,35 +765,6 @@ mod tests {
                 last_sample: *window.samples.last().expect("window has samples"),
             });
             Ok(Vec::new())
-        }
-    }
-
-    struct StableWindowProcessor {
-        state: LiveWindowState,
-    }
-
-    impl LivePcmWindowProcessor for StableWindowProcessor {
-        fn process_window(
-            &mut self,
-            window: LivePcmWindow,
-            _progress: &mut dyn LiveTranscriptionProgressObserver,
-        ) -> Result<Vec<LiveTranscriptEvent>, LiveWindowProcessingError> {
-            Ok(self.state.observe_window(LiveWindowTranscriptObservation {
-                session_id: "session-1".to_string(),
-                window_start_seconds: window.start_seconds,
-                window_end_seconds: window.end_seconds,
-                window_start_at_utc: format!("2026-06-22T15:30:{:02.0}Z", window.start_seconds),
-                window_end_at_utc: format!("2026-06-22T15:30:{:02.0}Z", window.end_seconds),
-                latest_ingested_audio_seconds: window.end_seconds,
-                segments: vec![LiveAsrSegmentCandidate {
-                    start_seconds: 0.4,
-                    end_seconds: 1.8,
-                    start_at_utc: "2026-06-22T15:30:00.400Z".to_string(),
-                    end_at_utc: "2026-06-22T15:30:01.800Z".to_string(),
-                    text: "hello world".to_string(),
-                    language: Some("en".to_string()),
-                }],
-            })?)
         }
     }
 
